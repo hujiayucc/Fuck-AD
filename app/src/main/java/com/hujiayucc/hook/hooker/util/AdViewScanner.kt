@@ -6,6 +6,7 @@ import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import java.lang.ref.WeakReference
 import java.util.Collections
 import java.util.Locale
 import java.util.WeakHashMap
@@ -42,8 +43,12 @@ internal object AdViewScanner {
     }
 
     fun scheduleBurst(root: View, reason: String) {
+        val reference = WeakReference(root)
+        val scanIfCurrent = Loader.guarded {
+            reference.get()?.takeIf { it.isAttachedToWindow }?.let { scan(it, reason) }
+        }
         listOf(0L, 180L, 360L, 720L, 1_500L, 3_000L, 5_000L).forEach { delay ->
-            mainHandler.postDelayed({ scan(root, reason) }, delay)
+            mainHandler.postDelayed(scanIfCurrent, delay)
         }
     }
 

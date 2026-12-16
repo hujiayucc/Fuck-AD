@@ -36,6 +36,10 @@ internal object HookerReflectionCache {
         return publicMethodCache.getOrPut(clazz) { clazz.methods }
     }
 
+    fun uniqueMethod(clazz: Class<*>, name: String): Method? {
+        return declaredMethods(clazz).singleOrNull { it.name == name && !it.isBridge && !it.isSynthetic }
+    }
+
     fun exactMethod(clazz: Class<*>, name: String, parameterTypes: List<Class<*>>): Method {
         val key = MethodLookupKey(clazz, name, parameterTypes)
         return exactMethodCache.getOrPut(key) {

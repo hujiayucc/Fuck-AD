@@ -3,6 +3,7 @@
           xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission
             android:name="android.permission.QUERY_ALL_PACKAGES"
             tools:ignore="QueryAllPackagesPermission"/>
@@ -20,6 +21,10 @@
 
     <application
             android:name=".application.XYApplication"
+            android:allowBackup="false"
+            android:fullBackupContent="false"
+            android:dataExtractionRules="@xml/data_extraction_rules"
+            android:supportsRtl="true"
             android:icon="@mipmap/ic_launcher"
             android:label="@string/app_name"
             android:description="@string/description"
@@ -37,11 +42,26 @@
                 android:multiprocess="false"
                 android:permission="android.permission.INTERACT_ACROSS_USERS_FULL"/>
 
+        <provider android:name=".ui.dashboard.SessionProvider" android:authorities="${applicationId}.session"
+                android:exported="false"/>
+        <provider android:name=".autoskip.SkipBridge" android:authorities="${applicationId}.skip"
+                android:exported="false" android:process=":autoskip"/>
+        <provider android:name=".autoskip.ModuleCountProvider" android:authorities="${applicationId}.counter"
+                android:exported="true" android:process=":autoskip" tools:ignore="ExportedContentProvider"/>
+        <activity android:name=".autoskip.ControlCenterActivity" android:exported="false" android:process=":autoskip"/>
+        <receiver android:name=".autoskip.SkipPauseReceiver" android:exported="false" android:process=":autoskip"/>
+        <service android:name=".autoskip.SkipTile" android:process=":autoskip"
+                android:label="@string/auto_skip_rules" android:icon="@drawable/ic_auto_skip_notification"
+                android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" android:exported="true">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
+        </service>
+
         <activity
                 android:name=".ui.activity.MainActivity"
                 android:configChanges="uiMode"
                 android:exported="true"
                 android:launchMode="singleTask"
+                android:theme="@style/Theme.XYHook.TaskRoot"
                 android:windowSoftInputMode="stateHidden"
                 tools:ignore="Instantiatable">
             <intent-filter>

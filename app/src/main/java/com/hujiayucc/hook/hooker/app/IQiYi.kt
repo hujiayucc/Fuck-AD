@@ -16,7 +16,7 @@ import io.github.libxposed.api.XposedModuleInterface
 object IQiYi : Hooker() {
     override fun XposedModuleInterface.PackageReadyParam.onPackageReady() {
         "com.qiyi.video.qysplashscreen.ad.g".toClassOrNull()
-            ?.methodOrNull("B1")
+            ?.uniqueMethodOrNull("B1")
             ?.hook {
                 after {
                     val view = getField(instance, "t") as? View ?: return@after

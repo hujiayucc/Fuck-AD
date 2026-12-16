@@ -16,7 +16,6 @@ object AutoSkipHealth {
     private var writer: ExecutorService? = null
     private var cachedState = AutoSkipHealthState()
     private var pendingState: AutoSkipHealthState? = null
-    private var pendingContext: Context? = null
     private var writeScheduled = false
     private var lastWrittenJson = ""
 
@@ -197,30 +196,23 @@ object AutoSkipHealth {
             if (nextState == cachedState) return
             cachedState = nextState
             pendingState = nextState
-            pendingContext = context.applicationContext
             if (!writeScheduled) {
                 writeScheduled = true
-                writerLocked().execute(::drainPendingWrites)
+                val app = context.applicationContext
+                writerLocked().execute { drainPendingWrites(app) }
             }
         }
     }
 
-    private fun drainPendingWrites() {
+    private fun drainPendingWrites(context: Context) {
         while (true) {
-            val context: Context
             val state: AutoSkipHealthState
             synchronized(lock) {
                 state = pendingState ?: run {
                     writeScheduled = false
                     return
                 }
-                context = pendingContext ?: run {
-                    pendingState = null
-                    writeScheduled = false
-                    return
-                }
                 pendingState = null
-                pendingContext = null
             }
             val json = state.toJson().toString()
             if (json != lastWrittenJson && writeState(context, json)) {

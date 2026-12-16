@@ -150,7 +150,7 @@ object Kook : Hooker() {
     }
 
     private fun installViewHooks() {
-        TextView::class.java.method("onDraw").hook {
+        TextView::class.java.method("onDraw", android.graphics.Canvas::class.java).hook {
             after {
                 val view = instance<TextView>()
                 if (isKookAdView(view) && hasNamedSkipSemantics(view)) {
@@ -159,7 +159,7 @@ object Kook : Hooker() {
             }
         }
 
-        View::class.java.method("onDraw").hook {
+        View::class.java.method("onDraw", android.graphics.Canvas::class.java).hook {
             after {
                 val view = instance<View>()
                 if (isKookAdView(view) && isCountdownView(view)) {

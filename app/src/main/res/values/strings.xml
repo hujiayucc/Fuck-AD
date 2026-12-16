@@ -9,22 +9,11 @@
     <string name="search">Search</string>
     <string name="sdk_search_hint">Search app name or package</string>
     <string name="app_info_search_hint">Search component name</string>
-
-    <!-- Core permission -->
-    <string name="essential_permission_title">Application list permission is required</string>
-    <string name="essential_permission_message">This feature requires access to the app list to:\n • Identify installed apps \n• Display available rules\n • Ensure proper functionality \n\nWe promise to use it only for feature implementation and will not collect private data</string>
-
     <!-- Permission refusal tip -->
     <string name="permission_denied_forever_title">Permission permanently denied</string>
     <string name="permission_denied_forever_message">All automatic authorization methods failed. You can grant Shizuku or root access and try again, or manually enable the permission in system settings: \n Settings -> Apps -> This app -> Special permissions</string>
-
-    <!-- Function restriction tip -->
-    <string name="function_limited_title">Limited functionality</string>
-    <string name="function_limited_message">Failure to grant necessary permissions will result in:\n • inability to display application list\n • inability to configure rules\n • unavailability of core features</string>
-
     <!-- General operation-->
     <string name="open_settings">Open Settings</string>
-    <string name="exit_app">Exit App</string>
     <string name="cancel">Cancel</string>
 
     <!-- Error tip -->
@@ -32,11 +21,6 @@
     <string name="settings_open_failed">Unable to open system settings</string>
 
     <!-- Permission operation -->
-    <string name="understand_and_grant">Understand and grant</string>
-    <string name="root_identity_title">Root access required</string>
-    <string name="root_identity_message">The app will request root access to read the board serial number and generate a device identifier. If root access is unavailable or no valid serial number is found, the system device ID will be used.</string>
-    <string name="root_identity_continue">Continue and request root</string>
-    <string name="root_identity_fallback">Board serial unavailable; using the system device ID</string>
     <string name="description">Fuck AD</string>
     <string name="open_fuck_ad">Open Fuck AD</string>
 
@@ -46,7 +30,6 @@
     <string name="menu_click_info">Print Click Info</string>
     <string name="menu_stack_track">Print click stack track</string>
     <string name="menu_logout">Logout</string>
-    <string name="check_version_update">Check version update…</string>
     <string name="languages_settings">Languages Settings</string>
     <string name="system_language">System Language</string>
     <string name="english" translatable="false">English</string>
@@ -55,7 +38,6 @@
     <string name="join_qq_group">Join QQ Group</string>
     <string name="sdks" translatable="false">SDKs</string>
     <string name="close">Close</string>
-    <string name="tip">Tip</string>
     <string name="error_log">Error log</string>
     <string name="scope_service_unavailable">LSPosed service is not connected. Unable to request scope.</string>
 
@@ -93,7 +75,6 @@
     <string name="auto_skip_clear_cache">Clear cache</string>
     <string name="auto_skip_hit_logs">Hit logs</string>
     <string name="auto_skip_clear_logs">Clear logs</string>
-    <string name="auto_skip_no_logs">No hit logs</string>
     <string name="auto_skip_never_updated">Never</string>
     <string name="auto_skip_update_failed">Update failed</string>
     <string name="auto_skip_update_result">Rule update result</string>
@@ -127,7 +108,6 @@
     <string name="auto_skip_accessibility_status_reconnecting">Accessibility service: enabled but reconnecting</string>
     <string name="auto_skip_notification_channel">Auto skip service</string>
     <string name="auto_skip_notification_title">Auto skip is active</string>
-    <string name="auto_skip_notification_text">Accessibility service: activated</string>
     <string name="auto_skip_auto_enable_accessibility_success">Accessibility service activated</string>
     <string name="auto_skip_auto_enable_accessibility_waiting">Waiting for Shizuku authorization</string>
     <string name="auto_skip_auto_enable_accessibility_settings_busy">Waiting for another accessibility settings update to finish</string>
@@ -136,7 +116,7 @@
     <string name="auto_skip_daemon_keep_alive">Root daemon keep-alive</string>
     <string name="auto_skip_keep_alive_status">Service keep-alive: %1$s / Daemon: %2$s / Heartbeat: %3$s / Last error: %4$s / Daemon status: %5$s</string>
     <string name="auto_skip_keep_alive_status_no_daemon_status">Service keep-alive: %1$s / Daemon: %2$s / Heartbeat: %3$s / Last error: %4$s</string>
-    <string name="auto_skip_daemon_runtime_status">%1$s pid=%2$d connected=%3$s heartbeat_age=%4$s recoveries=%5$d last_check=%6$s action=%7$s</string>
+    <string name="auto_skip_daemon_runtime_status">%1$s pid=%2$d, connected=%3$s heartbeat_age=%4$s recoveries=%5$d last_check=%6$s action=%7$s</string>
     <string name="auto_skip_daemon_operation_success">Daemon operation completed: %1$s</string>
     <string name="auto_skip_daemon_operation_failed">Daemon operation failed: %1$s</string>
     <string name="auto_skip_summary_text">text</string>
@@ -169,6 +149,7 @@
     <string name="auto_skip_result_source_exists">Source already exists</string>
     <string name="auto_skip_result_added">Added</string>
     <string name="auto_skip_result_source_added">Source added</string>
+    <string name="auto_skip_result_changed_during_update">Rules changed while downloading. Refresh the subscriptions again.</string>
     <string name="auto_skip_result_source_not_found">Source not found</string>
     <string name="auto_skip_result_source_enabled">Source enabled</string>
     <string name="auto_skip_result_source_disabled">Source disabled</string>
@@ -182,7 +163,7 @@
     <string name="auto_skip_result_detail_source_update">%1$s: +%2$d ~%3$d -%4$d, total %5$d</string>
     <string name="auto_skip_result_detail_failed">%1$s: failed, %2$s</string>
     <string name="auto_skip_result_update_complete">Update complete</string>
-    <string name="auto_skip_result_update_complete_failed">Update complete, %1$d source(s) failed</string>
+    <string name="auto_skip_result_update_complete_failed">Update complete. Failed sources: %1$d</string>
     <string name="auto_skip_result_no_valid_rule">No valid rule</string>
     <string name="auto_skip_result_imported">Imported %1$d</string>
     <string name="auto_skip_result_rule_needs_matcher">Rule needs at least one matcher</string>
@@ -193,5 +174,6 @@
     <string name="auto_skip_import_failed">Import failed</string>
     <string name="auto_skip_save_failed">Save failed</string>
     <string name="auto_skip_default_local_rule_name">Local skip rule</string>
-    <string name="loading">Loading...</string>
+    <string name="loading">Loading…</string>
+    <string name="app_info_symbol" translatable="false">I</string>
 </resources>

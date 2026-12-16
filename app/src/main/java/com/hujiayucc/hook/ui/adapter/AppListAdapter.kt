@@ -1,8 +1,6 @@
 package com.hujiayucc.hook.ui.adapter
 
 import android.annotation.SuppressLint
-import android.os.Handler
-import android.os.Looper
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -14,35 +12,33 @@ import com.hujiayucc.hook.databinding.AppRuleBinding
 
 class AppListAdapter(private val appList: List<Item>) : BaseAdapter() {
     private class ViewHolder(val binding: AppRuleBinding)
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val scope = ScopeAdapterUtils(::refreshSorted)
     private var displayList: List<Item> = appList
 
     init {
         sortByScope()
+        scope.refresh()
     }
 
-    fun refreshScopeState() {
-        refreshSorted()
-    }
+    fun refreshScopeState() = scope.refresh()
+
+    fun close() = scope.close()
 
     override fun getCount(): Int = displayList.size
     override fun getItem(position: Int): Item = displayList[position]
     override fun getItemId(position: Int): Long = position.toLong()
 
-    private fun sortByScope(scopedPackages: Set<String>? = null) {
-        displayList = ScopeAdapterUtils.sortByScope(
+    private fun sortByScope() {
+        displayList = scope.sortByScope(
             items = appList,
-            scopedPackages = scopedPackages,
             packageNameOf = { it.packageName },
             appNameOf = { it.appName }
         )
     }
 
-    private fun refreshSorted(scopedPackages: Set<String>? = null) {
-        ScopeAdapterUtils.runOnMain(mainHandler) {
-            sortByScope(scopedPackages)
-            notifyDataSetChanged()
-        }
+    private fun refreshSorted() {
+        sortByScope()
+        notifyDataSetChanged()
     }
 
     @SuppressLint("SetTextI18n")
@@ -66,7 +62,7 @@ class AppListAdapter(private val appList: List<Item>) : BaseAdapter() {
             action.text = "${rule.action} $version"
             infoButton.visibility = View.GONE
             sdkSwitchContainer.visibility = View.GONE
-            ScopeAdapterUtils.bindScopeSwitch(context, switchButton, rule.packageName, ::refreshSorted)
+            scope.bindScopeSwitch(context, switchButton, rule.packageName)
             root.setOnClickListener {
                 val launchIntent = context.packageManager.getLaunchIntentForPackage(rule.packageName)
                 if (launchIntent == null) {

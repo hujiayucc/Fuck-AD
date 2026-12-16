@@ -16,7 +16,7 @@ import io.github.libxposed.api.XposedModuleInterface
 object YouDaoDict : Hooker() {
     override fun XposedModuleInterface.PackageReadyParam.onPackageReady() {
         "com.youdao.community.extension.ExtensionsKt".toClassOrNull()
-            ?.method("H")
+            ?.uniqueMethodOrNull("H")
             ?.hook {
                 after {
                     val view = args[0] as View

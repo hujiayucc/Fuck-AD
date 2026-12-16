@@ -7,8 +7,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
+import android.content.SharedPreferences
 import android.os.Bundle
 import android.provider.Settings
 import android.view.LayoutInflater
@@ -16,25 +16,25 @@ import android.view.Menu
 import android.view.MenuItem
 import android.widget.ArrayAdapter
 import android.widget.EditText
-import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.widget.SearchView
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.hujiayucc.hook.R
+import com.hujiayucc.hook.data.Data.prefsBridge
 import com.hujiayucc.hook.autoskip.AutoSkipAccessibilityService
 import com.hujiayucc.hook.autoskip.AutoSkipAppMode
 import com.hujiayucc.hook.autoskip.AutoSkipDaemonManager
 import com.hujiayucc.hook.autoskip.AutoSkipHealth
-import com.hujiayucc.hook.autoskip.AutoSkipHitLog
+import com.hujiayucc.hook.autoskip.FeatureHub
 import com.hujiayucc.hook.autoskip.AutoSkipRule
 import com.hujiayucc.hook.autoskip.AutoSkipRuleRepository
 import com.hujiayucc.hook.autoskip.AutoSkipRuleSource
 import com.hujiayucc.hook.autoskip.AutoSkipRuleSourceConfig
 import com.hujiayucc.hook.autoskip.AutoSkipRuleStats
 import com.hujiayucc.hook.autoskip.AutoSkipSettings
-import com.hujiayucc.hook.autoskip.AutoSkipTapStrategy
 import com.hujiayucc.hook.autoskip.AutoSkipUpdateResult
 import com.hujiayucc.hook.autoskip.shouldAutoRepairDaemon
 import com.hujiayucc.hook.utils.PrivilegedPermissionGrantor
@@ -52,25 +52,25 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import org.json.JSONArray
-import org.json.JSONObject
 
 class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
     private lateinit var binding: ActivityAutoSkipRulesBinding
     private lateinit var repository: AutoSkipRuleRepository
     private lateinit var adapter: AutoSkipRuleAdapter
     private val disposables = CompositeDisposable()
+    private lateinit var boundPreferences: SharedPreferences
     private var filter = RuleFilter.ALL
     private var searchQuery = ""
     private var autoEnableAccessibilityInProgress = false
     private var notificationPermissionRequestInProgress = false
+    private var refreshingSwitches = false
     private var keepAliveSwitchUpdateInProgress = false
     private var serviceKeepAliveRequestPending = false
     private var daemonRepairInProgress = false
-    private var autoLoadSubscriptionsStarted = false
     private var refreshRulesRequestId = 0
     private var filterRulesRequestId = 0
     private var allRules: List<AutoSkipRule> = emptyList()
+    private var displayedSources: List<AutoSkipRuleSourceConfig> = emptyList()
     private var ruleStats: AutoSkipRuleStats? = null
     private var reloadRulesDisposable: Disposable? = null
     private var filterRulesDisposable: Disposable? = null
@@ -92,6 +92,7 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
         super.onCreate(savedInstanceState)
         binding = ActivityAutoSkipRulesBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        boundPreferences = prefsBridge
         setSupportActionBar(binding.toolbar)
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
         repository = AutoSkipRuleRepository(this)
@@ -108,12 +109,12 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
         runCatching { Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
         setupSwitches()
         setupFilters()
-        autoLoadSubscriptionRulesIfNeeded()
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menuInflater.inflate(R.menu.menu_auto_skip_rules, menu)
         val searchItem = menu.findItem(R.id.menu_search_rules)
+        bindSearchBack(searchItem)
         val searchView = searchItem.actionView as? SearchView
         searchView?.queryHint = getString(R.string.auto_skip_search_rules_hint)
         searchView?.setQuery(searchQuery, false)
@@ -138,6 +139,10 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
         return when (item.itemId) {
             android.R.id.home -> {
                 finish()
+                true
+            }
+            R.id.menu_subscription_center -> {
+                FeatureHub.openSubscriptions(this)
                 true
             }
             R.id.menu_update_rules -> {
@@ -178,7 +183,7 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
                 true
             }
             R.id.menu_hit_logs -> {
-                showHitLogs()
+                FeatureHub.openLogs(this)
                 true
             }
             else -> super.onOptionsItemSelected(item)
@@ -188,11 +193,6 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
     override fun onSupportNavigateUp(): Boolean {
         finish()
         return true
-    }
-
-    override fun finish() {
-        if (isTaskRoot) RecentTaskController.setExcludedFromRecents(this, true)
-        super.finish()
     }
 
     override fun onResume() {
@@ -242,10 +242,31 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
     }
 
     override fun onServiceStateChanged(service: XposedService?) {
+        super.onServiceStateChanged(service)
+        val current = prefsBridge
+        if (boundPreferences === current) return
+        boundPreferences = current
+        refreshSwitches()
+        refreshAppModeSelection()
+        refreshKeepAliveStatus()
+        refreshRules()
+    }
+
+    private fun refreshSwitches() {
+        refreshingSwitches = true
+        try {
+            binding.autoSkipSwitch.isChecked = AutoSkipSettings.isEnabled(this)
+            binding.shizukuSwitch.isChecked = AutoSkipSettings.useShizukuInput(this)
+            binding.rootSwitch.isChecked = AutoSkipSettings.useRootInput(this)
+            binding.serviceKeepAliveSwitch.isChecked = AutoSkipSettings.serviceKeepAliveEnabled(this)
+            binding.daemonKeepAliveSwitch.isChecked = AutoSkipSettings.daemonKeepAliveEnabled(this)
+        } finally {
+            refreshingSwitches = false
+        }
     }
 
     private fun setupSwitches() {
-        binding.autoSkipSwitch.isChecked = AutoSkipSettings.isEnabled(this)
+        refreshSwitches()
         val appModes = AutoSkipAppMode.entries
         binding.appModeInput.setAdapter(
             ArrayAdapter(
@@ -261,14 +282,11 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
                 AutoSkipSettings.setAppMode(this, mode)
             }
         }
-        binding.shizukuSwitch.isChecked = AutoSkipSettings.useShizukuInput(this)
-        binding.rootSwitch.isChecked = AutoSkipSettings.useRootInput(this)
-        binding.serviceKeepAliveSwitch.isChecked = AutoSkipSettings.serviceKeepAliveEnabled(this)
-        binding.daemonKeepAliveSwitch.isChecked = AutoSkipSettings.daemonKeepAliveEnabled(this)
         binding.accessibilityStatusChip.setOnClickListener {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
         binding.autoSkipSwitch.setOnCheckedChangeListener { _, isChecked ->
+            if (refreshingSwitches) return@setOnCheckedChangeListener
             AutoSkipSettings.setEnabled(this, isChecked)
             if (isChecked) {
                 requestNotificationPermissionIfNeeded()
@@ -277,13 +295,16 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
             refreshRules()
         }
         binding.shizukuSwitch.setOnCheckedChangeListener { _, isChecked ->
+            if (refreshingSwitches) return@setOnCheckedChangeListener
             if (isChecked) PrivilegedPermissionGrantor.requestShizukuPermissionIfNeeded()
             AutoSkipSettings.setUseShizukuInput(this, isChecked)
         }
         binding.rootSwitch.setOnCheckedChangeListener { _, isChecked ->
+            if (refreshingSwitches) return@setOnCheckedChangeListener
             AutoSkipSettings.setUseRootInput(this, isChecked)
         }
         binding.serviceKeepAliveSwitch.setOnCheckedChangeListener { _, isChecked ->
+            if (refreshingSwitches) return@setOnCheckedChangeListener
             if (keepAliveSwitchUpdateInProgress) return@setOnCheckedChangeListener
             if (isChecked && !AutoSkipSettings.isBatteryUsageUnrestricted(this)) {
                 AutoSkipSettings.setServiceKeepAliveEnabled(this, false)
@@ -297,6 +318,7 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
             refreshKeepAliveStatus()
         }
         binding.daemonKeepAliveSwitch.setOnCheckedChangeListener { _, isChecked ->
+            if (refreshingSwitches) return@setOnCheckedChangeListener
             if (!keepAliveSwitchUpdateInProgress) setDaemonKeepAliveEnabled(isChecked)
         }
         refreshKeepAliveStatus()
@@ -326,7 +348,7 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
         serviceKeepAliveRequestPending = true
         val requestIntent = Intent(
             Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-            Uri.parse("package:$packageName")
+            "package:$packageName".toUri()
         )
         val settingsIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
         runCatching {
@@ -490,17 +512,18 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
     private fun refreshRules() {
         val requestId = ++refreshRulesRequestId
         filterRulesRequestId++
-        reloadRulesDisposable?.dispose()
-        filterRulesDisposable?.dispose()
+        reloadRulesDisposable?.let { disposables.remove(it) }
+        filterRulesDisposable?.let { disposables.remove(it) }
+        filterRulesDisposable = null
         val disposable = Observable.fromCallable {
-            val rules = repository.rules()
-            RuleCacheState(rules, repository.stats(rules))
+            repository.viewState()
         }
             .subscribeOn(Schedulers.io())
             .observeOn(AndroidSchedulers.mainThread())
             .subscribe({ state ->
                 if (requestId != refreshRulesRequestId) return@subscribe
                 allRules = state.rules
+                displayedSources = state.sources
                 ruleStats = state.stats
                 updateAccessibilityStatusAndStats(state.stats)
                 filterRules()
@@ -518,9 +541,9 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
         val currentRules = allRules
         val currentFilter = filter
         val currentQuery = searchQuery
-        filterRulesDisposable?.dispose()
+        filterRulesDisposable?.let { disposables.remove(it) }
         val disposable = Observable.fromCallable {
-            currentRules.filterBy(currentFilter, currentQuery)
+            currentFilter.applyTo(currentRules, currentQuery)
         }
             .subscribeOn(Schedulers.computation())
             .observeOn(AndroidSchedulers.mainThread())
@@ -564,66 +587,6 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
             lastUpdate,
             accessibilityStateText
         )
-    }
-
-    private fun autoLoadSubscriptionRulesIfNeeded() {
-        if (autoLoadSubscriptionsStarted) return
-        autoLoadSubscriptionsStarted = true
-        disposables.add(
-            Observable.fromCallable {
-                val enabledSources = repository.sources().filter { it.enabled }
-                val cachedRules = if (enabledSources.isEmpty()) {
-                    emptyMap()
-                } else {
-                    AutoSkipSettings.subscriptionRules(this, enabledSources)
-                }
-                enabledSources.isNotEmpty() && enabledSources.any { source -> cachedRules[source.id].isNullOrEmpty() }
-            }
-                .subscribeOn(Schedulers.io())
-                .observeOn(AndroidSchedulers.mainThread())
-                .subscribe({ needsLoad ->
-                    if (needsLoad) updateRules()
-                }, { error ->
-                    autoLoadSubscriptionsStarted = false
-                    Toast.makeText(this, error.message ?: getString(R.string.auto_skip_update_failed), Toast.LENGTH_LONG).show()
-                })
-        )
-    }
-
-    private fun List<AutoSkipRule>.filterBy(ruleFilter: RuleFilter, queryText: String): List<AutoSkipRule> {
-        val filtered = when (ruleFilter) {
-            RuleFilter.ALL -> this
-            RuleFilter.BUILTIN -> filter { it.source == AutoSkipRuleSource.BUILTIN }
-            RuleFilter.SUBSCRIPTION -> filter { it.source == AutoSkipRuleSource.SUBSCRIPTION }
-            RuleFilter.LOCAL -> filter { it.source == AutoSkipRuleSource.LOCAL }
-            RuleFilter.DISABLED -> filter { !it.enabled }
-        }
-        val query = queryText.trim()
-        if (query.isEmpty()) return filtered
-        return filtered.filter { it.matchesSearchQuery(query) }
-    }
-
-    private fun AutoSkipRule.matchesSearchQuery(query: String): Boolean {
-        return searchableValues().any { value -> value.contains(query, ignoreCase = true) }
-    }
-
-    private fun AutoSkipRule.searchableValues(): List<String> {
-        return listOf(
-            id,
-            name,
-            packageName,
-            activity,
-            source.name,
-            sourceId
-        ) + match.text +
-            match.desc +
-            match.resourceId +
-            match.className +
-            match.excludeText +
-            match.excludeDesc +
-            match.excludeResourceId +
-            match.gkdSelectors +
-            match.excludeGkdSelectors
     }
 
     private fun isAccessibilityServiceConfigured(): Boolean {
@@ -721,7 +684,26 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
     }
 
     private fun updateRules() {
-        runUpdateOperation { repository.updateSources() }
+        previewSubscription { repository.prepare() }
+    }
+
+    private fun previewSubscription(prepare: () -> AutoSkipRuleRepository.PreparedUpdate) {
+        disposables.add(Observable.fromCallable { prepare() }.subscribeOn(Schedulers.io())
+            .observeOn(AndroidSchedulers.mainThread()).subscribe({ update ->
+                refreshRules()
+                if (!update.result.success) {
+                    showUpdateResult(update.result)
+                } else {
+                    MaterialAlertDialogBuilder(this)
+                        .setTitle(update.result.message)
+                        .setMessage(com.hujiayucc.hook.autoskip.describeUpdate(this, update))
+                        .setNegativeButton(android.R.string.cancel,null)
+                        .setPositiveButton(android.R.string.ok) { _, _ -> runUpdateOperation(update.applyUpdate) }
+                        .show()
+                }
+            }, { error ->
+                Toast.makeText(this,error.message ?: getString(R.string.auto_skip_update_failed),Toast.LENGTH_LONG).show()
+            }))
     }
 
     private fun runUpdateOperation(operation: () -> AutoSkipUpdateResult) {
@@ -745,7 +727,7 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
                 task()
                 true
             }
-                .subscribeOn(Schedulers.io())
+                .subscribeOn(Schedulers.single())
                 .observeOn(AndroidSchedulers.mainThread())
                 .subscribe({
                     refreshRules()
@@ -772,7 +754,7 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
     }
 
     private fun showManageSourcesDialog() {
-        val sources = repository.sources()
+        val sources = displayedSources
         if (sources.isEmpty()) {
             MaterialAlertDialogBuilder(this)
                 .setTitle(R.string.auto_skip_manage_subscriptions)
@@ -848,7 +830,7 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
     }
 
     private fun addSourceAndUpdate(url: String) {
-        runUpdateOperation { repository.addSourceAndUpdate(url) }
+        previewSubscription { repository.prepareNew(url) }
     }
 
     private fun showLocalRuleEditor(rule: AutoSkipRule?) {
@@ -889,87 +871,6 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
-    }
-
-    private fun setupRuleEditor(editor: DialogAutoSkipRuleEditorBinding, rule: AutoSkipRule?) {
-        val regionItems = listOf("any", "top_right", "bottom_right", "top", "bottom")
-        val strategyItems = AutoSkipTapStrategy.values().map { it.name.lowercase() }
-        editor.regionInput.setAdapter(ArrayAdapter(this, android.R.layout.simple_dropdown_item_1line, regionItems))
-        editor.tapStrategyInput.setAdapter(ArrayAdapter(this, android.R.layout.simple_dropdown_item_1line, strategyItems))
-        val seedId = rule?.id ?: "local.${System.currentTimeMillis()}"
-        editor.ruleIdInput.setText(seedId)
-        editor.ruleNameInput.setText(rule?.name ?: getString(R.string.auto_skip_default_local_rule_name))
-        editor.packageInput.setText(rule?.packageName ?: "*")
-        editor.activityInput.setText(rule?.activity ?: "*")
-        editor.textInput.setText(rule?.match?.text?.joinToString(", ") ?: "跳过, Skip")
-        editor.descInput.setText(rule?.match?.desc?.joinToString(", ") ?: "跳过, Skip")
-        editor.resourceIdInput.setText(rule?.match?.resourceId?.joinToString(", ").orEmpty())
-        editor.classNameInput.setText(rule?.match?.className?.joinToString(", ").orEmpty())
-        editor.excludeTextInput.setText(rule?.match?.excludeText?.joinToString(", ").orEmpty())
-        editor.excludeDescInput.setText(rule?.match?.excludeDesc?.joinToString(", ").orEmpty())
-        editor.excludeResourceIdInput.setText(rule?.match?.excludeResourceId?.joinToString(", ").orEmpty())
-        editor.gkdSelectorInput.setText(rule?.match?.gkdSelectors?.joinToString("\n").orEmpty())
-        editor.excludeGkdSelectorInput.setText(rule?.match?.excludeGkdSelectors?.joinToString("\n").orEmpty())
-        editor.priorityInput.setText((rule?.priority ?: 50).toString())
-        editor.cooldownInput.setText((rule?.cooldownMs ?: 3000L).toString())
-        editor.delayInput.setText((rule?.delayMs ?: 200L).toString())
-        editor.regionInput.setText(rule?.match?.region?.name ?: if (rule == null) "top_right" else "any", false)
-        editor.tapStrategyInput.setText(rule?.action?.tapStrategy?.name?.lowercase() ?: "probe", false)
-    }
-
-    private fun buildLocalRuleJson(editor: DialogAutoSkipRuleEditorBinding, oldRule: AutoSkipRule?): String {
-        val id = editor.ruleIdInput.textValue().ifBlank { oldRule?.id ?: "local.${System.currentTimeMillis()}" }
-        val match = JSONObject().apply {
-            put("text", JSONArray(editor.textInput.textList()))
-            put("desc", JSONArray(editor.descInput.textList()))
-            put("resourceId", JSONArray(editor.resourceIdInput.textList()))
-            put("className", JSONArray(editor.classNameInput.textList()))
-            put("excludeText", JSONArray(editor.excludeTextInput.textList()))
-            put("excludeDesc", JSONArray(editor.excludeDescInput.textList()))
-            put("excludeResourceId", JSONArray(editor.excludeResourceIdInput.textList()))
-            put("gkdSelectors", JSONArray(editor.gkdSelectorInput.selectorList()))
-            put("excludeGkdSelectors", JSONArray(editor.excludeGkdSelectorInput.selectorList()))
-            put("visible", true)
-            val region = editor.regionInput.textValue().ifBlank { "any" }
-            if (region != "any") put("bounds", JSONObject().put("region", region))
-        }
-        val action = JSONObject().apply {
-            put("tapStrategy", editor.tapStrategyInput.textValue().ifBlank { "probe" })
-        }
-        return JSONObject().apply {
-            put("id", id)
-            put("name", editor.ruleNameInput.textValue().ifBlank { id })
-            put("enabled", true)
-            put("packageName", editor.packageInput.textValue().ifBlank { "*" })
-            put("activity", editor.activityInput.textValue().ifBlank { "*" })
-            put("priority", editor.priorityInput.textValue().toIntOrNull() ?: oldRule?.priority ?: 50)
-            put("cooldownMs", editor.cooldownInput.textValue().toLongOrNull()?.coerceAtLeast(500L) ?: oldRule?.cooldownMs ?: 3000L)
-            put("delayMs", editor.delayInput.textValue().toLongOrNull()?.coerceIn(0L, 5000L) ?: oldRule?.delayMs ?: 200L)
-            put("match", match)
-            put("action", action)
-            put("source", "local")
-            put("sourceId", "local")
-        }.toString()
-    }
-
-    private fun TextView.textValue(): String {
-        return text?.toString()?.trim().orEmpty()
-    }
-
-    private fun TextView.textList(): List<String> {
-        return textValue()
-            .split(',', '\n', '|')
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
-    }
-
-    private fun TextView.selectorList(): List<String> {
-        return textValue()
-            .lines()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
     }
 
     private fun confirmDeleteLocalRule(rule: AutoSkipRule) {
@@ -1014,31 +915,6 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
             .show()
     }
 
-    private fun showHitLogs() {
-        disposables.add(
-            Observable.fromCallable { AutoSkipSettings.hitLogs(this) }
-                .subscribeOn(Schedulers.io())
-                .observeOn(AndroidSchedulers.mainThread())
-                .subscribe({ logs ->
-                    val message = if (logs.isEmpty()) {
-                        getString(R.string.auto_skip_no_logs)
-                    } else {
-                        logs.joinToString("\n\n") { it.format() }.take(MAX_DIALOG_CHARS)
-                    }
-                    MaterialAlertDialogBuilder(this)
-                        .setTitle(R.string.auto_skip_hit_logs)
-                        .setMessage(message)
-                        .setPositiveButton(R.string.close, null)
-                        .setNegativeButton(R.string.auto_skip_clear_logs) { _, _ ->
-                            runBackgroundTask { AutoSkipSettings.clearHitLogs(this) }
-                        }
-                        .show()
-                }, { error ->
-                    Toast.makeText(this, error.message ?: getString(R.string.data_load_failed, ""), Toast.LENGTH_LONG).show()
-                })
-        )
-    }
-
     private fun showRuleDetail(rule: AutoSkipRule) {
         val builder = MaterialAlertDialogBuilder(this)
             .setTitle(rule.name)
@@ -1077,11 +953,6 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
         Toast.makeText(this, R.string.auto_skip_copied, Toast.LENGTH_SHORT).show()
     }
 
-    private fun AutoSkipHitLog.format(): String {
-        val timeText = SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()).format(Date(time))
-        return "$timeText\n$packageName\n$ruleName / $executor / ($x,$y)\n$result"
-    }
-
     private fun formatTime(time: Long): String {
         if (time <= 0L) return getString(R.string.auto_skip_never_updated)
         return SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(time))
@@ -1089,46 +960,6 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
 
     private fun compactUrl(url: String): String {
         return url.removePrefix("https://").removePrefix("http://").take(80)
-    }
-
-    private fun defaultLocalRuleJson(): String {
-        return """
-            {
-              "id": "local.skip.example",
-              "name": ${JSONObject.quote(getString(R.string.auto_skip_default_local_rule_name))},
-              "enabled": true,
-              "packageName": "*",
-              "activity": "*",
-              "priority": 50,
-              "cooldownMs": 3000,
-              "delayMs": 200,
-              "match": {
-                "text": ["跳过", "Skip"],
-                "desc": ["跳过", "Skip"],
-                "gkdSelectors": ["[text*=\"跳过\"][visibleToUser=true]"],
-                "visible": true,
-                "bounds": { "region": "top_right" }
-              },
-              "action": {
-                "tapStrategy": "probe"
-              },
-              "source": "local",
-              "sourceId": "local"
-            }
-        """.trimIndent()
-    }
-
-    private data class RuleCacheState(
-        val rules: List<AutoSkipRule>,
-        val stats: AutoSkipRuleStats
-    )
-
-    private enum class RuleFilter {
-        ALL,
-        BUILTIN,
-        SUBSCRIPTION,
-        LOCAL,
-        DISABLED
     }
 
     companion object {

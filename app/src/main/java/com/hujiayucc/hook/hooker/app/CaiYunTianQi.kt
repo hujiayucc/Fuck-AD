@@ -13,7 +13,7 @@ object CaiYunTianQi : Hooker() {
     override fun XposedModuleInterface.PackageReadyParam.onPackageReady() {
         val userInfo = "com.nowcasting.entity.UserInfo".toClassOrNull()
         // 设置是会员
-        userInfo?.methodOrNull("setVIP")
+        userInfo?.uniqueMethodOrNull("setVIP")
             ?.hook {
                 before {
                     val mArgs = args.toMutableList()
@@ -22,7 +22,7 @@ object CaiYunTianQi : Hooker() {
                 }
             }
         // 设置会员类型 超级会员
-        userInfo?.methodOrNull("setVip_type")
+        userInfo?.uniqueMethodOrNull("setVip_type")
             ?.hook {
                 before {
                     val mArgs = args.toMutableList()
@@ -31,7 +31,7 @@ object CaiYunTianQi : Hooker() {
                 }
             }
         // 设置超级会员到期时间
-        userInfo?.methodOrNull("setSvip_expired_at")
+        userInfo?.uniqueMethodOrNull("setSvip_expired_at")
             ?.hook {
                 before {
                     val mArgs = args.toMutableList()

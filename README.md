@@ -36,7 +36,7 @@ As the name implies, this is an ad-blocking Xposed module
 
 ### Supported App
 
-Click [here](app/src/main/resources/META-INF/xposed/scope.list) to view scope
+Click [here](app/src/main/xposed/scopes.txt) to view scope
 
 ### Contributor Guide
 

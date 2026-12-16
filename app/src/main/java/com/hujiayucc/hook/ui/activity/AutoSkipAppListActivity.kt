@@ -3,6 +3,7 @@ package com.hujiayucc.hook.ui.activity
 import android.annotation.SuppressLint
 import android.content.pm.ApplicationInfo
 import android.graphics.drawable.Drawable
+import android.content.SharedPreferences
 import android.os.Bundle
 import android.view.Menu
 import android.view.View
@@ -10,6 +11,7 @@ import android.widget.ArrayAdapter
 import android.widget.Toast
 import androidx.appcompat.widget.SearchView
 import com.hujiayucc.hook.R
+import com.hujiayucc.hook.data.Data.prefsBridge
 import com.hujiayucc.hook.autoskip.AutoSkipAppMode
 import com.hujiayucc.hook.autoskip.AutoSkipSettings
 import com.hujiayucc.hook.databinding.ActivityAutoSkipAppListBinding
@@ -29,6 +31,7 @@ class AutoSkipAppListActivity : BaseActivity<ActivityAutoSkipAppListBinding>() {
     private lateinit var binding: ActivityAutoSkipAppListBinding
     private lateinit var adapter: AutoSkipAppAdapter
     private val disposables = CompositeDisposable()
+    private lateinit var boundPreferences: SharedPreferences
     private var allApps: List<AutoSkipAppEntry> = emptyList()
     private var appMode = AutoSkipAppMode.WHITELIST
     private var searchQuery = ""
@@ -40,6 +43,7 @@ class AutoSkipAppListActivity : BaseActivity<ActivityAutoSkipAppListBinding>() {
         super.onCreate(savedInstanceState)
         binding = ActivityAutoSkipAppListBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        boundPreferences = prefsBridge
         setSupportActionBar(binding.toolbar)
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
         setupAppMode()
@@ -59,6 +63,7 @@ class AutoSkipAppListActivity : BaseActivity<ActivityAutoSkipAppListBinding>() {
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menuInflater.inflate(R.menu.menu_sdk, menu)
         val searchItem = menu.findItem(R.id.action_search)
+        bindSearchBack(searchItem)
         val searchView = searchItem.actionView as? SearchView
         searchView?.queryHint = getString(R.string.sdk_search_hint)
         searchView?.setQuery(searchQuery, false)
@@ -85,6 +90,13 @@ class AutoSkipAppListActivity : BaseActivity<ActivityAutoSkipAppListBinding>() {
     }
 
     override fun onServiceStateChanged(service: XposedService?) {
+        super.onServiceStateChanged(service)
+        val current = prefsBridge
+        if (boundPreferences === current) return
+        boundPreferences = current
+        appMode = AutoSkipSettings.appMode(this)
+        binding.appModeInput.setText(appModeLabel(appMode), false)
+        loadApps()
     }
 
     private fun setupAppMode() {
@@ -116,6 +128,9 @@ class AutoSkipAppListActivity : BaseActivity<ActivityAutoSkipAppListBinding>() {
 
     private fun loadApps() {
         val requestId = ++loadAppsRequestId
+        filterAppsRequestId++
+        filterAppsDisposable?.let { disposables.remove(it) }
+        filterAppsDisposable = null
         val mode = appMode
         showLoading()
         disposables.add(
@@ -139,7 +154,7 @@ class AutoSkipAppListActivity : BaseActivity<ActivityAutoSkipAppListBinding>() {
         val requestId = ++filterAppsRequestId
         val currentApps = allApps
         val query = searchQuery.trim()
-        filterAppsDisposable?.dispose()
+        filterAppsDisposable?.let { disposables.remove(it) }
         val disposable = Observable.fromCallable {
             currentApps.filterAndSort(query)
         }
@@ -166,17 +181,19 @@ class AutoSkipAppListActivity : BaseActivity<ActivityAutoSkipAppListBinding>() {
     }
 
     private fun updateAppEnabled(app: AutoSkipAppEntry, listed: Boolean) {
-        allApps.firstOrNull { it.packageName == app.packageName }?.enabled = listed
+        allApps = allApps.map { if (it.packageName == app.packageName) it.copy(enabled = listed) else it }
         refreshApps()
         val mode = appMode
+        val preferences = boundPreferences
         disposables.add(
             Observable.fromCallable {
-                AutoSkipSettings.setAppListed(this, mode, app.packageName, listed)
+                AutoSkipSettings.setAppListed(preferences, mode, app.packageName, listed)
                 true
             }
                 .subscribeOn(Schedulers.single())
                 .observeOn(AndroidSchedulers.mainThread())
                 .subscribe({}, { error ->
+                    if (preferences === boundPreferences && mode == appMode) loadApps()
                     Toast.makeText(this, error.message ?: getString(R.string.data_load_failed, ""), Toast.LENGTH_LONG).show()
                 })
         )
@@ -245,7 +262,7 @@ data class AutoSkipAppEntry(
     val name: String,
     val packageName: String,
     val icon: Drawable,
-    var enabled: Boolean
+    val enabled: Boolean
 ) {
     val enabledSortValue: Int
         get() = if (enabled) 0 else 1

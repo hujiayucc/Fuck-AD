@@ -1,6 +1,7 @@
 package com.hujiayucc.hook.data
 
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import org.json.JSONObject
 
 object SdkHookerConfig {
@@ -67,16 +68,26 @@ object SdkHookerConfig {
         return packageConfig(prefs, packageName)?.optBoolean(sdkId, true) ?: true
     }
 
+    internal inline fun installIfEnabled(
+        prefs: SharedPreferences, packageName: String, sdkId: String, install: () -> Unit
+    ) {
+        val enabled = try {
+            isEnabled(prefs, packageName, sdkId)
+        } catch (_: Exception) {
+            false
+        }
+        if (enabled) install()
+    }
+
+    @Synchronized
     fun setEnabled(prefs: SharedPreferences, packageName: String, sdkId: String, enabled: Boolean) {
         val root = JSONObject(rootConfig(prefs).toString())
         val packageConfig = root.optJSONObject(packageName) ?: JSONObject()
         packageConfig.put(sdkId, enabled)
         root.put(packageName, packageConfig)
-        prefs.edit().putString(PREF_KEY, root.toString()).apply()
-        synchronized(this) {
-            rawConfigCache = null
-            rootConfigCache = JSONObject()
-        }
+        prefs.edit { putString(PREF_KEY, root.toString()) }
+        rawConfigCache = null
+        rootConfigCache = JSONObject()
     }
 
     fun actionText(sdkIds: List<String>): String {
@@ -92,21 +103,14 @@ object SdkHookerConfig {
         return rootConfig(prefs).optJSONObject(packageName)
     }
 
+    @Synchronized
     private fun rootConfig(prefs: SharedPreferences): JSONObject {
         val config = prefs.getString(PREF_KEY, "").orEmpty()
-        rawConfigCache?.let { cachedRaw ->
-            if (cachedRaw == config) return rootConfigCache
+        if (rawConfigCache != config) {
+            rootConfigCache = parseRootConfig(config)
+            rawConfigCache = config
         }
-        return synchronized(this) {
-            if (rawConfigCache == config) {
-                rootConfigCache
-            } else {
-                parseRootConfig(config).also { parsed ->
-                    rawConfigCache = config
-                    rootConfigCache = parsed
-                }
-            }
-        }
+        return rootConfigCache
     }
 
     private fun parseRootConfig(config: String): JSONObject {

@@ -17,22 +17,20 @@ class AutoSkipClickExecutor(private val service: AccessibilityService) {
 
     fun execute(
         rule: AutoSkipRule,
-        node: AccessibilityNodeInfo,
         points: List<Point>,
         runtimeConfig: AutoSkipRuntimeConfig,
         verifier: (() -> AutoSkipClickVerification)? = null,
         asynchronousVerifier: AutoSkipAsyncVerifier? = null,
-        attemptValidator: (Point) -> Boolean = { true }
+        nodeForAttempt: (Point) -> AccessibilityNodeInfo?
     ): AutoSkipExecutionResult {
         if (points.isEmpty()) return AutoSkipExecutionResult(false, "none", null, "No tap point")
         val context = AttemptContext(
-            node = node,
             attempts = clickAttempts(rule, points, runtimeConfig),
             firstPoint = points.firstOrNull(),
             runtimeConfig = runtimeConfig,
             verifier = verifier,
             asynchronousVerifier = asynchronousVerifier,
-            attemptValidator = attemptValidator,
+            nodeForAttempt = nodeForAttempt,
             deadlineAt = SystemClock.uptimeMillis() + CLICK_CHAIN_BUDGET_MS
         )
         return executeAttempts(context, startIndex = 0)
@@ -40,6 +38,8 @@ class AutoSkipClickExecutor(private val service: AccessibilityService) {
 
     private fun executeAttempts(context: AttemptContext, startIndex: Int): AutoSkipExecutionResult {
         val deferVerification = context.asynchronousVerifier != null && context.verifier != null
+        // A deferred retry must not retain a node from a previous window snapshot.
+        var currentNode: AccessibilityNodeInfo? = null
         val outcome = runAutoSkipAttemptFlow(
             attempts = context.attempts,
             startIndex = startIndex,
@@ -47,8 +47,11 @@ class AutoSkipClickExecutor(private val service: AccessibilityService) {
                 isExecutorEnabled(attempt.type, context.runtimeConfig) &&
                     hasAttemptBudget(attempt.type, context.deadlineAt)
             },
-            shouldContinue = { attempt -> context.attemptValidator(attempt.point) },
-            execute = { attempt -> runAttempt(attempt.type, context.node, attempt.point) },
+            shouldContinue = { attempt ->
+                currentNode = context.nodeForAttempt(attempt.point)
+                currentNode != null
+            },
+            execute = { attempt -> runAttempt(attempt.type, checkNotNull(currentNode), attempt.point) },
             verifier = context.verifier,
             deferVerification = deferVerification
         )
@@ -275,13 +278,12 @@ internal fun hasAutoSkipAttemptBudget(
 }
 
 private data class AttemptContext(
-    val node: AccessibilityNodeInfo,
     val attempts: List<ClickAttempt>,
     val firstPoint: Point?,
     val runtimeConfig: AutoSkipRuntimeConfig,
     val verifier: (() -> AutoSkipClickVerification)?,
     val asynchronousVerifier: AutoSkipAsyncVerifier?,
-    val attemptValidator: (Point) -> Boolean,
+    val nodeForAttempt: (Point) -> AccessibilityNodeInfo?,
     val deadlineAt: Long
 )
 

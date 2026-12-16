@@ -29,16 +29,6 @@ internal class LatestPendingGate<T> {
     }
 }
 
-internal class RuleGenerationCoordinator {
-    private val lock = Any()
-
-    fun edit(readGeneration: () -> Long, write: (Long) -> Unit) {
-        synchronized(lock) {
-            write(nextRuleGeneration(readGeneration()))
-        }
-    }
-}
-
 internal fun nextRuleGeneration(current: Long): Long {
     return if (current == Long.MAX_VALUE) 1L else current + 1L
 }
@@ -46,13 +36,15 @@ internal fun nextRuleGeneration(current: Long): Long {
 internal class GenerationCache<T : Any> {
     private val lock = Any()
     private var generation: Long? = null
+    private var owner: Any? = null
     private var value: T? = null
 
-    fun getOrBuild(currentGeneration: Long, build: (Long) -> T): T = synchronized(lock) {
+    fun getOrBuild(currentGeneration: Long, source: Any? = null, build: (Long) -> T): T = synchronized(lock) {
         val cached = value
-        if (generation == currentGeneration && cached != null) return@synchronized cached
+        if (generation == currentGeneration && owner === source && cached != null) return@synchronized cached
         build(currentGeneration).also { built ->
             generation = currentGeneration
+            owner = source
             value = built
         }
     }
@@ -60,6 +52,7 @@ internal class GenerationCache<T : Any> {
     fun clear() {
         synchronized(lock) {
             generation = null
+            owner = null
             value = null
         }
     }

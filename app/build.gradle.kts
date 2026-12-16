@@ -12,6 +12,13 @@ import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
+import java.security.AlgorithmParameters
+import java.security.KeyFactory
+import java.security.interfaces.ECPublicKey
+import java.security.spec.ECGenParameterSpec
+import java.security.spec.ECParameterSpec
+import java.security.spec.X509EncodedKeySpec
+import java.util.Base64
 import java.util.Properties
 import java.util.zip.ZipFile
 
@@ -23,13 +30,31 @@ kotlin {
     jvmToolchain(17)
 }
 
+// An absent trust anchor keeps the official feed disabled. Invalid keys must never ship.
+fun validateRulePublicKey(value: String) {
+    if (value.isEmpty()) return
+    val valid = runCatching {
+        val encoded = Base64.getDecoder().decode(value)
+        val key = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(encoded)) as ECPublicKey
+        val expected = AlgorithmParameters.getInstance("EC").apply {
+            init(ECGenParameterSpec("secp256r1"))
+        }.getParameterSpec(ECParameterSpec::class.java)
+        val actual = key.params
+        actual.curve == expected.curve && actual.generator == expected.generator &&
+            actual.order == expected.order && actual.cofactor == expected.cofactor &&
+            key.encoded.contentEquals(encoded) && Base64.getEncoder().encodeToString(encoded) == value
+    }.getOrDefault(false)
+    require(valid) { "FKAD_RULE_PUBLIC_KEY must be a Base64 X.509 DER public key on P-256" }
+}
+
 val keystorePropertiesFile = rootProject.file("keystore.properties")
 val keystoreProperties = Properties()
 if (keystorePropertiesFile.isFile) {
     keystorePropertiesFile.inputStream().use(keystoreProperties::load)
 }
 
-val useDebugSigningForRelease = !keystorePropertiesFile.exists()
+val isolatedDeviceTest = providers.gradleProperty("isolatedDeviceTest").orNull == "true"
+
 val releaseSigningPropertyNames = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
 val hasReleaseSigningConfig = keystorePropertiesFile.isFile &&
     releaseSigningPropertyNames.all { !keystoreProperties.getProperty(it).isNullOrBlank() } &&
@@ -44,8 +69,8 @@ val buildTimeMillis = sourceDateEpoch?.let { value ->
 
 val verifyReleaseSigning = tasks.register("verifyReleaseSigning") {
     doLast {
-        check(useDebugSigningForRelease || hasReleaseSigningConfig) {
-            "When keystore.properties exists, release signing requires storeFile, storePassword, keyAlias, " +
+        check(hasReleaseSigningConfig) {
+            "Release signing requires keystore.properties with storeFile, storePassword, keyAlias, " +
                 "keyPassword, and an existing keystore file"
         }
     }
@@ -204,11 +229,11 @@ android {
             enableV3Signing = true
             enableV4Signing = true
         }
-        
+
         getByName("debug") {
             enableV1Signing = false
             enableV2Signing = false
-            enableV3Signing = true  
+            enableV3Signing = true
             enableV4Signing = true
         }
     }
@@ -217,11 +242,20 @@ android {
         applicationId = "com.hujiayucc.hook"
         minSdk = 30
         targetSdk = 37
-        versionCode = 10700
-        versionName = "3.0.7"
+        versionCode = 10800
+        versionName = "3.0.8"
+        val rulesKey = providers.gradleProperty("FKAD_RULE_PUBLIC_KEY")
+            .orElse(providers.environmentVariable("FKAD_RULE_PUBLIC_KEY")).getOrElse("").trim()
+        validateRulePublicKey(rulesKey)
+        buildConfigField("String", "RULE_PUBLIC_KEY", "\"$rulesKey\"")
         buildConfigField("Long", "BUILD_TIME", "${buildTimeMillis}L")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    // Per-app language selection must also work after installing from a bundle.
+    bundle {
+        language { enableSplit = false }
     }
 
     buildTypes {
@@ -232,19 +266,33 @@ android {
             // 版本后缀
             // versionNameSuffix = "-release"
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            
-            signingConfig = if (hasReleaseSigningConfig) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
-            }
+
+            signingConfig = if (hasReleaseSigningConfig) signingConfigs.getByName("release") else null
+        }
+
+        // Explicit unsigned hand-off. The existing release variant still requires the keystore.
+        create("unsignedRelease") {
+            initWith(getByName("release"))
+            signingConfig = null
+            matchingFallbacks += "release"
         }
 
         getByName("debug") {
-            isMinifyEnabled = false
-            isShrinkResources = false
-            // 版本后缀
-            // versionNameSuffix = "-debug"
+            if (isolatedDeviceTest) {
+                applicationIdSuffix = ".verification"
+            }
+        }
+    }
+    if (isolatedDeviceTest) {
+        sourceSets.getByName("debug").manifest.srcFile("src/verification/AndroidManifest.xml")
+    }
+    if (providers.gradleProperty("hostTests").isPresent) {
+        sourceSets.getByName("test").java.srcDir(rootProject.file("verification/android"))
+        testOptions.unitTests.isIncludeAndroidResources = true
+        testOptions.unitTests.all {
+            it.maxHeapSize = "1400m"
+            it.maxParallelForks = 1
+            it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
         }
     }
     compileOptions {
@@ -293,12 +341,16 @@ androidComponents {
 }
 
 tasks.configureEach {
-    if (name in setOf("assembleRelease", "bundleRelease", "packageRelease", "validateSigningRelease")) {
+    if (name in setOf("assembleRelease", "bundleRelease", "packageRelease", "packageReleaseBundle", "validateSigningRelease")) {
         dependsOn(verifyReleaseSigning)
     }
 }
 
 dependencies {
+    implementation(libs.androidx.room.runtime)
+    annotationProcessor(libs.androidx.room.compiler)
+    implementation(libs.androidx.work.runtime)
+    implementation(libs.bouncycastle)
     implementation(libs.androidx.core)
     implementation(libs.androidx.activity)
     implementation(libs.androidx.appcompat)
@@ -314,16 +366,12 @@ dependencies {
     implementation(libs.libxposed.service)
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
-    compileOnly(libs.ads.sdk.pro)
-    compileOnly(libs.gdt.union)
-    compileOnly(libs.google.mobile.ads)
-    compileOnly(libs.applovin.sdk)
-    compileOnly(libs.unity.ads)
-    compileOnly(libs.vungle.ads)
-    compileOnly(libs.levelplay)
-    compileOnly(fileTree("libs") { include("ks_adsdk*.aar") })
 
     testImplementation(libs.junit)
+    testImplementation(libs.json)
+    if (providers.gradleProperty("hostTests").isPresent) {
+        testImplementation("org.robolectric:robolectric:4.18")
+    }
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
 }

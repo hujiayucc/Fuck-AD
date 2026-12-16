@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+          xmlns:tools="http://schemas.android.com/tools">
+    <!-- The normal launcher's static shortcuts explicitly target the installed release. -->
+    <application android:label="Fuck AD QA" tools:replace="android:label">
+        <activity-alias android:name=".ui.activity.Home"
+                        android:label="Fuck AD QA"
+                        tools:replace="android:label">
+            <meta-data android:name="android.app.shortcuts" tools:node="remove"/>
+        </activity-alias>
+    </application>
+</manifest>

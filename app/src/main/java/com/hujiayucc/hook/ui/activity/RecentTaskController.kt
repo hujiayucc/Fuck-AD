@@ -12,6 +12,7 @@ import java.io.File
 internal object RecentTaskController {
     private const val TAG = "RecentTaskController"
     private const val KEY_HIDE_FROM_RECENTS = "hideFromRecents"
+    private const val DEFAULT_HIDE_FROM_RECENTS = false
     // SharedPreferences instances are cached per process; both processes read this atomic file instead.
     private const val STATE_FILE_NAME = "recent_task_visibility"
     private const val STATE_HIDDEN = "1"
@@ -21,10 +22,10 @@ internal object RecentTaskController {
         readCrossProcessState(activity)?.let { return it }
 
         val legacyValue = runCatching {
-            activity.prefsBridge.getBoolean(KEY_HIDE_FROM_RECENTS, false)
+            activity.prefsBridge.getBoolean(KEY_HIDE_FROM_RECENTS, DEFAULT_HIDE_FROM_RECENTS)
         }.onFailure { error ->
             Log.w(TAG, "Unable to read legacy recent-task visibility preference", error)
-        }.getOrDefault(false)
+        }.getOrDefault(DEFAULT_HIDE_FROM_RECENTS)
 
         if (Application.getProcessName() == activity.packageName) {
             writeCrossProcessState(activity, legacyValue)
@@ -41,13 +42,14 @@ internal object RecentTaskController {
         }.onFailure { error ->
             Log.w(TAG, "Unable to save legacy recent-task visibility preference", error)
         }
+        setExcludedFromRecents(activity, enabled)
     }
 
     fun applyConfiguredState(activity: Activity) {
         setExcludedFromRecents(activity, isHideFromRecentsEnabled(activity))
     }
 
-    fun setExcludedFromRecents(activity: Activity, excluded: Boolean) {
+    private fun setExcludedFromRecents(activity: Activity, excluded: Boolean) {
         runCatching {
             val activityManager = activity.getSystemService(ActivityManager::class.java)
             activityManager?.appTasks

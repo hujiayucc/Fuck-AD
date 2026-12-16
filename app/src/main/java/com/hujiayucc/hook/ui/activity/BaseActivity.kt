@@ -3,9 +3,11 @@ package com.hujiayucc.hook.ui.activity
 import android.content.ComponentCallbacks2
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import androidx.core.graphics.createBitmap
 import android.graphics.Canvas
 import android.graphics.Outline
 import android.os.Bundle
+import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
@@ -13,8 +15,10 @@ import android.view.animation.DecelerateInterpolator
 import android.widget.ImageView
 import androidx.activity.BackEventCompat
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.addCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
+import com.hujiayucc.hook.R
 import com.hujiayucc.hook.application.XYApplication
 import io.github.libxposed.service.XposedService
 import java.util.*
@@ -37,47 +41,38 @@ abstract class BaseActivity<T : Any> : AppCompatActivity(), XYApplication.Servic
         }
     }
     private var backGestureInProgress = false
-    private var backActionFromGesture = false
     private var backActionRunning = false
     private var backSwipeDirection = 1f
     private var backGestureProgress = 0f
 
-    protected val predictiveBackCallback = object : OnBackPressedCallback(true) {
+    private var searchBackCallback: OnBackPressedCallback? = null
+    private val pageBackCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackStarted(backEvent: BackEventCompat) {
+            if (backActionRunning) return
             backGestureInProgress = true
-            backActionFromGesture = false
-            backActionRunning = false
-            backGestureProgress = backEvent.progress.coerceIn(0f, 1f)
-            updateBackSwipeDirection(backEvent)
+            backSwipeDirection = if (backEvent.swipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
             ensurePreviousPagePreview()
+            previousPagePreview?.animate()?.cancel()
             applyBackAnimation(backEvent.progress)
-            onBackStarted(backEvent)
         }
 
         override fun handleOnBackProgressed(backEvent: BackEventCompat) {
-            backGestureProgress = backEvent.progress.coerceIn(0f, 1f)
-            applyBackAnimation(backEvent.progress)
-            onBackProgressed(backEvent)
+            if (backGestureInProgress && !backActionRunning) applyBackAnimation(backEvent.progress)
         }
 
         override fun handleOnBackCancelled() {
+            if (!backGestureInProgress || backActionRunning) return
             backGestureInProgress = false
-            backActionFromGesture = false
-            backGestureProgress = 0f
-            backActionRunning = false
-            resetBackAnimation(animated = true)
-            onBackCancelled()
+            resetBackAnimation()
         }
 
         override fun handleOnBackPressed() {
             if (backActionRunning) return
             backActionRunning = true
             if (backGestureInProgress) {
-                backActionFromGesture = true
-                performBackAction()
+                runBackCommitAnimation(::finishBackNavigation)
             } else {
-                backActionFromGesture = false
-                runBackPressAnimation { performBackAction() }
+                runBackPressAnimation { runBackCommitAnimation(::finishBackNavigation) }
             }
         }
     }
@@ -105,11 +100,15 @@ abstract class BaseActivity<T : Any> : AppCompatActivity(), XYApplication.Servic
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // 快捷方式和通知可直接启动子页。此时还需将系统记录的半透明窗口切换为不透明。
+        val standalonePage = this !is MainActivity && isTaskRoot
+        if (standalonePage) setTheme(R.style.Theme_XYHook_TaskRoot)
         delegate.onCreate(savedInstanceState)
         super.onCreate(savedInstanceState)
+        if (standalonePage) setTranslucent(false)
         application.registerComponentCallbacks(configChangeListener)
 
-        onBackPressedDispatcher.addCallback(this, predictiveBackCallback)
+        onBackPressedDispatcher.addCallback(this, pageBackCallback)
     }
 
     override fun onStart() {
@@ -119,6 +118,8 @@ abstract class BaseActivity<T : Any> : AppCompatActivity(), XYApplication.Servic
 
     override fun onResume() {
         super.onResume()
+        // 栈底没有上一页，禁用回调才能让系统预览桌面或上一个任务。
+        pageBackCallback.isEnabled = !isTaskRoot
         RecentTaskController.applyConfiguredState(this)
     }
 
@@ -161,7 +162,7 @@ abstract class BaseActivity<T : Any> : AppCompatActivity(), XYApplication.Servic
     }
 
     private fun ensurePreviousPagePreview() {
-        if (this is MainActivity || previousPagePreview != null) return
+        if (previousPagePreview != null) return
         val preview = previousPageBitmaps[javaClass.name] ?: return
         val container = backAnimationContainer() ?: return
         val imageView = ImageView(this).apply {
@@ -192,35 +193,25 @@ abstract class BaseActivity<T : Any> : AppCompatActivity(), XYApplication.Servic
         return PREVIOUS_PAGE_MIN_ALPHA + (1f - PREVIOUS_PAGE_MIN_ALPHA) * progress
     }
 
-    private fun resetPreviousPagePreview(animated: Boolean) {
+    private fun resetPreviousPagePreview() {
         val preview = previousPagePreview ?: return
+        val width = backAnimationTarget()?.width ?: preview.width
         preview.animate().cancel()
-        if (animated) {
-            val width = backAnimationTarget()?.width ?: preview.width
-            preview.animate()
-                .translationX(-backSwipeDirection * width * PREVIOUS_PAGE_OFFSET_RATIO)
-                .alpha(PREVIOUS_PAGE_MIN_ALPHA)
-                .setDuration(BACK_CANCEL_ANIMATION_DURATION_MS)
-                .setInterpolator(backAnimationInterpolator)
-                .start()
-        } else {
-            val width = backAnimationTarget()?.width ?: preview.width
-            preview.translationX = -backSwipeDirection * width * PREVIOUS_PAGE_OFFSET_RATIO
-            preview.alpha = PREVIOUS_PAGE_MIN_ALPHA
-        }
-    }
-
-    private fun updateBackSwipeDirection(backEvent: BackEventCompat) {
-        val width = backAnimationTarget()?.width ?: 0
-        backSwipeDirection = if (width > 0 && backEvent.touchX > width / 2f) -1f else 1f
+        preview.animate()
+            .translationX(-backSwipeDirection * width * PREVIOUS_PAGE_OFFSET_RATIO)
+            .alpha(PREVIOUS_PAGE_MIN_ALPHA)
+            .setDuration(BACK_CANCEL_ANIMATION_DURATION_MS)
+            .setInterpolator(backAnimationInterpolator)
+            .start()
     }
 
     private fun applyBackAnimation(progress: Float) {
         val target = backAnimationTarget() ?: return
         applyBackRoundedCorners(target)
-        val easedProgress = easeBackProgress(progress.coerceIn(0f, 1f))
+        backGestureProgress = progress.coerceIn(0f, 1f)
+        val easedProgress = easeBackProgress(backGestureProgress)
         target.animate().cancel()
-        applyBackAnimationValues(target, backAnimationValues(target, easedProgress))
+        target.translationX = backSwipeDirection * target.width * easedProgress
         applyPreviousPagePreview(easedProgress, target.width)
     }
 
@@ -278,30 +269,13 @@ abstract class BaseActivity<T : Any> : AppCompatActivity(), XYApplication.Servic
     private fun animateBackAnimation(target: View, progress: Float, duration: Long, onEnd: () -> Unit) {
         applyBackRoundedCorners(target)
         val easedProgress = easeBackProgress(progress.coerceIn(0f, 1f))
-        val values = backAnimationValues(target, easedProgress)
         target.animate().cancel()
-        target.pivotX = values.pivotX
-        target.pivotY = values.pivotY
         target.animate()
-            .translationX(values.translationX)
-            .translationY(values.translationY)
-            .scaleX(values.scaleX)
-            .scaleY(values.scaleY)
-            .alpha(values.alpha)
+            .translationX(backSwipeDirection * target.width * easedProgress)
             .setDuration(duration)
             .setInterpolator(backAnimationInterpolator)
             .withEndAction { onEnd() }
             .start()
-    }
-
-    private fun applyBackAnimationValues(target: View, values: BackAnimationValues) {
-        target.pivotX = values.pivotX
-        target.pivotY = values.pivotY
-        target.translationX = values.translationX
-        target.translationY = values.translationY
-        target.scaleX = values.scaleX
-        target.scaleY = values.scaleY
-        target.alpha = values.alpha
     }
 
     private fun applyBackRoundedCorners(target: View) {
@@ -331,70 +305,16 @@ abstract class BaseActivity<T : Any> : AppCompatActivity(), XYApplication.Servic
         backTargetOriginalTranslationZ = null
     }
 
-    private fun backAnimationValues(target: View, progress: Float): BackAnimationValues {
-        return if (this is MainActivity) {
-            homeBackAnimationValues(target, progress)
-        } else {
-            pageBackAnimationValues(target, progress)
-        }
-    }
-
-    private fun homeBackAnimationValues(target: View, progress: Float): BackAnimationValues {
-        return BackAnimationValues(
-            pivotX = target.width / 2f,
-            pivotY = target.height * CARD_PIVOT_Y_RATIO,
-            translationX = 0f,
-            translationY = target.height * cardTranslationProgress(progress),
-            scaleX = 1f - CARD_SCALE_DELTA * cardHorizontalScaleProgress(progress),
-            scaleY = 1f - CARD_SCALE_DELTA * cardScaleProgress(progress),
-            alpha = 1f - CARD_ALPHA_DELTA * progress
-        )
-    }
-
-    private fun pageBackAnimationValues(target: View, progress: Float): BackAnimationValues {
-        return BackAnimationValues(
-            pivotX = target.width / 2f,
-            pivotY = target.height / 2f,
-            translationX = backSwipeDirection * target.width * PAGE_TRANSLATION_RATIO * progress,
-            translationY = 0f,
-            scaleX = 1f,
-            scaleY = 1f,
-            alpha = 1f - PAGE_ALPHA_DELTA * progress
-        )
-    }
-
-    private fun resetBackAnimation(animated: Boolean, onEnd: (() -> Unit)? = null) {
-        resetPreviousPagePreview(animated)
-        val target = backAnimationTarget()
-        if (target == null) {
-            onEnd?.invoke()
-            return
-        }
-
+    private fun resetBackAnimation() {
+        resetPreviousPagePreview()
+        val target = backAnimationTarget() ?: return
         target.animate().cancel()
-        if (animated) {
-            target.animate()
-                .translationX(0f)
-                .translationY(0f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .alpha(1f)
-                .setDuration(BACK_CANCEL_ANIMATION_DURATION_MS)
-                .setInterpolator(backAnimationInterpolator)
-                .withEndAction {
-                    restoreBackRoundedCorners(target)
-                    onEnd?.invoke()
-                }
-                .start()
-        } else {
-            target.translationX = 0f
-            target.translationY = 0f
-            target.scaleX = 1f
-            target.scaleY = 1f
-            target.alpha = 1f
-            restoreBackRoundedCorners(target)
-            onEnd?.invoke()
-        }
+        target.animate()
+            .translationX(0f)
+            .setDuration(BACK_CANCEL_ANIMATION_DURATION_MS)
+            .setInterpolator(backAnimationInterpolator)
+            .withEndAction { restoreBackRoundedCorners(target) }
+            .start()
     }
 
     private fun easeBackProgress(progress: Float): Float {
@@ -402,64 +322,39 @@ abstract class BaseActivity<T : Any> : AppCompatActivity(), XYApplication.Servic
         return 1f - remaining * remaining * remaining
     }
 
-    private fun cardScaleProgress(progress: Float): Float {
-        return (progress / CARD_SCALE_PROGRESS_END).coerceIn(0f, 1f)
-    }
-
-    private fun cardHorizontalScaleProgress(progress: Float): Float {
-        val baseProgress = cardScaleProgress(progress)
-        val squeezeProgress = ((progress - CARD_SCALE_PROGRESS_END) / (1f - CARD_SCALE_PROGRESS_END)).coerceIn(0f, 1f)
-        return baseProgress + (CARD_HORIZONTAL_SCALE_MULTIPLIER - 1f) * squeezeProgress
-    }
-
-    private fun cardTranslationProgress(progress: Float): Float {
-        val scaleProgress = cardScaleProgress(progress)
-        val dropProgress = ((progress - CARD_SCALE_PROGRESS_END) / (1f - CARD_SCALE_PROGRESS_END)).coerceIn(0f, 1f)
-        return CARD_TRANSLATION_Y_RATIO * scaleProgress +
-            (CARD_DROP_TRANSLATION_Y_RATIO - CARD_TRANSLATION_Y_RATIO) * dropProgress
-    }
-
     private fun backCommitAnimationDuration(): Long {
-        if (!backActionFromGesture) return BACK_COMMIT_ANIMATION_DURATION_MS
+        if (!backGestureInProgress) return BACK_COMMIT_ANIMATION_DURATION_MS
         val remainingProgress = (1f - backGestureProgress).coerceIn(0f, 1f)
         val easedRemaining = remainingProgress * remainingProgress
         return (BACK_COMMIT_ANIMATION_MIN_DURATION_MS +
             (BACK_COMMIT_ANIMATION_MAX_DURATION_MS - BACK_COMMIT_ANIMATION_MIN_DURATION_MS) * easedRemaining).toLong()
     }
 
-    private fun performBackAction() {
-        backGestureInProgress = false
-        if (!onBackAction()) {
-            resetBackAnimation(animated = true) {
-                backActionRunning = false
-            }
-            return
-        }
-
-        runBackCommitAnimation {
-            finishBackNavigation()
-        }
-    }
-
     private fun finishBackNavigation() {
-        predictiveBackCallback.isEnabled = false
+        pageBackCallback.isEnabled = false
         finish()
         clearPreviousPagePreview()
-        backActionFromGesture = false
-        backGestureProgress = 0f
-        backActionRunning = false
     }
 
-    protected open fun onBackStarted(backEvent: BackEventCompat) {}
+    protected fun bindSearchBack(item: MenuItem, onCollapse: () -> Unit = {}) {
+        // 菜单重建时移除旧回调。搜索展开期间只收起搜索，不移动整页。
+        searchBackCallback?.remove()
+        val callback = onBackPressedDispatcher.addCallback(this, enabled = item.isActionViewExpanded) {
+            item.collapseActionView()
+        }
+        searchBackCallback = callback
+        item.setOnActionExpandListener(object : MenuItem.OnActionExpandListener {
+            override fun onMenuItemActionExpand(item: MenuItem): Boolean {
+                callback.isEnabled = true
+                return true
+            }
 
-    protected open fun onBackProgressed(backEvent: BackEventCompat) {}
-
-    protected open fun onBackCancelled() {}
-
-    protected open fun onBackAction(): Boolean = true
-
-    protected fun setCustomBackEnabled(enabled: Boolean) {
-        predictiveBackCallback.isEnabled = predictiveBackCallback.isEnabled || enabled
+            override fun onMenuItemActionCollapse(item: MenuItem): Boolean {
+                callback.isEnabled = false
+                onCollapse()
+                return true
+            }
+        })
     }
 
     fun preparePreviousPagePreview(targetClass: Class<out BaseActivity<*>>) {
@@ -495,7 +390,7 @@ abstract class BaseActivity<T : Any> : AppCompatActivity(), XYApplication.Servic
         val bitmapWidth = (width * scale).toInt().coerceAtLeast(1)
         val bitmapHeight = (height * scale).toInt().coerceAtLeast(1)
         return runCatching {
-            Bitmap.createBitmap(bitmapWidth, bitmapHeight, Bitmap.Config.RGB_565).also { bitmap ->
+            createBitmap(bitmapWidth, bitmapHeight, Bitmap.Config.RGB_565).also { bitmap ->
                 Canvas(bitmap).apply {
                     scale(scale, scale)
                     target.draw(this)
@@ -504,31 +399,12 @@ abstract class BaseActivity<T : Any> : AppCompatActivity(), XYApplication.Servic
         }.getOrNull()
     }
 
-    private data class BackAnimationValues(
-        val pivotX: Float,
-        val pivotY: Float,
-        val translationX: Float,
-        val translationY: Float,
-        val scaleX: Float,
-        val scaleY: Float,
-        val alpha: Float
-    )
-
     companion object {
         private val previousPageBitmaps = mutableMapOf<String, Bitmap>()
 
-        private const val CARD_PIVOT_Y_RATIO = 0.72f
-        private const val CARD_TRANSLATION_Y_RATIO = 0.24f
-        private const val CARD_DROP_TRANSLATION_Y_RATIO = 0.82f
-        private const val CARD_SCALE_PROGRESS_END = 0.62f
-        private const val CARD_HORIZONTAL_SCALE_MULTIPLIER = 2.85f
-        private const val CARD_SCALE_DELTA = 0.32f
-        private const val CARD_ALPHA_DELTA = 0.18f
         private const val BACK_CORNER_RADIUS_DP = 50f
         private const val BACK_CARD_ELEVATION_DP = 18f
         private const val BACK_CARD_TRANSLATION_Z_DP = 18f
-        private const val PAGE_TRANSLATION_RATIO = 1.0f
-        private const val PAGE_ALPHA_DELTA = 0f
         private const val PREVIOUS_PAGE_OFFSET_RATIO = 0.36f
         private const val PREVIOUS_PAGE_MIN_ALPHA = 0.92f
         private const val BACK_PREVIEW_MAX_WIDTH = 720

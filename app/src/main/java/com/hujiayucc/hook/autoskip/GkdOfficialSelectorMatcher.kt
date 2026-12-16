@@ -15,7 +15,7 @@ internal class GkdOfficialSelectorMatcher(
     private val screenHeight: Int,
     private val fallback: GkdSelectorMatcher
 ) {
-    private val selectorCache = HashMap<String, Selector?>()
+    private val selectorCache = SelectorCache<Selector>()
     private val option = MatchOption.default
 
     fun snapshot(root: AccessibilityNodeInfo): GkdSelectorSnapshot {

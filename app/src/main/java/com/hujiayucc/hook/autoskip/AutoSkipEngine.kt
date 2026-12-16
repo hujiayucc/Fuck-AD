@@ -1,12 +1,13 @@
 package com.hujiayucc.hook.autoskip
 
 import android.accessibilityservice.AccessibilityService
+import com.hujiayucc.hook.R
 import android.graphics.Point
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 class AutoSkipEngine(
@@ -16,9 +17,13 @@ class AutoSkipEngine(
     private val appContext = service.applicationContext
     private val repository = AutoSkipRuleRepository(appContext)
     private val clickExecutor = AutoSkipClickExecutor(service)
-    private val executor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { task ->
+    private val executor = ScheduledThreadPoolExecutor(1) { task ->
         Thread(task, "AutoSkipEngine").apply { isDaemon = true }
-    }
+    }.apply { removeOnCancelPolicy = true }
+    private val windows = AutoSkipWindowTracker()
+    // These fields are accessed only by the serial evaluation executor.
+    private var delayedClick: DelayedClick? = null
+    private var matcherCache: MatcherCache? = null
     private val evaluationGate = LatestPendingGate<PendingEvaluation>()
     private val lastRuleClickAt = HashMap<String, Long>()
     private val lastAppClickAt = HashMap<String, Long>()
@@ -27,7 +32,21 @@ class AutoSkipEngine(
     private var lastEventKey = ""
     private var lastEventAt = 0L
 
+    private val resetExecution: () -> Unit = {
+        evaluationGate.clearPending()
+        runCatching {
+            executor.execute {
+                if (delayedClick?.future?.cancel(false) == true) {
+                    delayedClick = null
+                    finishEvaluation()
+                }
+            }
+        }
+        Unit
+    }
+
     init {
+        SkipPolicy.invalidate = resetExecution
         executor.scheduleWithFixedDelay(
             {
                 runCatching { AutoSkipSettings.runtimeConfig(appContext) }
@@ -41,26 +60,46 @@ class AutoSkipEngine(
     }
 
     fun onAccessibilityEvent(event: AccessibilityEvent) {
+        if (executor.isShutdown || !isSupportedEvent(event.eventType)) return
+        val previous = windows.current
+        val window = windows.observe(
+            event.packageName?.toString().orEmpty(),
+            event.windowId,
+            event.className?.toString().orEmpty(),
+            stateChanged = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+            windowsChanged = event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        )
+        if (previous !== windows.current) {
+            lastEventKey = ""
+            evaluationGate.clearPending()
+            if (previous != null) cancelDelay(previous)
+        }
         val config = runtimeConfig
-        val packageName = event.packageName?.toString().orEmpty()
-        if (!config.shouldProcess(packageName)) return
-        if (!isSupportedEvent(event.eventType)) return
-        val activity = event.className?.toString().orEmpty()
+        if (window == null || !config.shouldProcess(window.packageName)) return
         val now = SystemClock.uptimeMillis()
-        val eventKey = "$packageName|$activity|${event.eventType}"
+        val eventKey = event.eventType.toString()
         if (eventKey == lastEventKey && now - lastEventAt < MIN_EVENT_INTERVAL_MS) return
         lastEventKey = eventKey
         lastEventAt = now
-        val evaluation = PendingEvaluation(packageName, activity, config)
-        evaluationGate.offer(evaluation)?.let(::submitEvaluation)
+        evaluationGate.offer(PendingEvaluation(window, config))?.let(::submitEvaluation)
+    }
+
+    private fun cancelDelay(previous: AutoSkipWindow) {
+        runCatching {
+            executor.execute {
+                if (delayedClick?.window === previous && delayedClick?.future?.cancel(false) == true) {
+                    delayedClick = null
+                    finishEvaluation()
+                }
+            }
+        }.onFailure { if (!executor.isShutdown) errorReporter("cancel_delay", it) }
     }
 
     fun shutdown() {
+        if (SkipPolicy.invalidate === resetExecution) SkipPolicy.invalidate = null
         evaluationGate.clearPending()
-        lastRuleClickAt.clear()
-        lastAppClickAt.clear()
-        AutoSkipRuleRepository.clearMemoryCache()
         executor.shutdownNow()
+        AutoSkipRuleRepository.clearMemoryCache()
     }
 
     fun trimMemory() {
@@ -68,33 +107,30 @@ class AutoSkipEngine(
             executor.execute {
                 lastRuleClickAt.clear()
                 lastAppClickAt.clear()
+                matcherCache = null
                 AutoSkipRuleRepository.clearMemoryCache()
             }
-        }.onFailure {
-            lastRuleClickAt.clear()
-            lastAppClickAt.clear()
-        }
+        }.onFailure { if (!executor.isShutdown) errorReporter("trim_memory", it) }
     }
 
     private fun submitEvaluation(evaluation: PendingEvaluation) {
+        if (executor.isShutdown) return
         runCatching {
             executor.execute {
-                evaluate(evaluation.packageName, evaluation.activity, evaluation.runtimeConfig)
+                var deferred = false
+                try {
+                    if (evaluation.revision == SkipPolicy.revision) {
+                        deferred = evaluateNow(evaluation.window, evaluation.runtimeConfig, evaluation.revision)
+                    }
+                } catch (error: Throwable) {
+                    errorReporter("evaluate", error)
+                } finally {
+                    if (!deferred) finishEvaluation()
+                }
             }
         }.onFailure { error ->
             finishEvaluation()
-            errorReporter("schedule_evaluate", error)
-        }
-    }
-
-    private fun evaluate(packageName: String, activity: String, runtimeConfig: AutoSkipRuntimeConfig) {
-        var releaseEvaluation = true
-        try {
-            releaseEvaluation = evaluateNow(packageName, activity, runtimeConfig)
-        } catch (error: Throwable) {
-            errorReporter("evaluate", error)
-        } finally {
-            if (releaseEvaluation) finishEvaluation()
+            if (!executor.isShutdown) errorReporter("schedule_evaluate", error)
         }
     }
 
@@ -102,165 +138,121 @@ class AutoSkipEngine(
         evaluationGate.complete()?.let(::submitEvaluation)
     }
 
-    private fun evaluateNow(
-        packageName: String,
-        activity: String,
-        runtimeConfig: AutoSkipRuntimeConfig
-    ): Boolean {
-        val root = service.rootInActiveWindow ?: return true
-        val activePackageName = activePackageName(root, packageName)
-        if (!runtimeConfig.shouldProcess(activePackageName)) return true
-        val rules = repository.executableRules(activePackageName, activity, runtimeConfig.ruleDataGeneration)
-        if (rules.isEmpty()) return true
+    private fun activeRoot(window: AutoSkipWindow): AccessibilityNodeInfo? {
+        if (executor.isShutdown || windows.current !== window) return null
+        return service.rootInActiveWindow?.takeIf { windows.matches(window, it.packageName, it.windowId) }
+    }
+
+    private fun matcherFor(generation: Long): AutoSkipRuleMatcher {
         val metrics = appContext.resources.displayMetrics
-        val matcher = AutoSkipRuleMatcher(metrics.widthPixels, metrics.heightPixels)
-        val match = matcher.findMatch(root, rules) ?: return true
-        if (!canClick(activePackageName, match.rule)) return true
-        if (match.rule.delayMs > 0L) {
-            return scheduleDelayedClick(
-                activePackageName,
-                activity,
-                matcher,
-                match.rule,
-                runtimeConfig,
-                match.rule.delayMs
-            )
+        val width = metrics.widthPixels
+        val height = metrics.heightPixels
+        val cached = matcherCache
+        if (cached != null && cached.generation == generation && cached.width == width && cached.height == height) {
+            return cached.matcher
         }
-        clickMatched(activePackageName, activity, matcher, match, runtimeConfig)
+        return AutoSkipRuleMatcher(width, height).also {
+            matcherCache = MatcherCache(width, height, generation, it)
+        }
+    }
+
+    /** Returns true when the delayed task owns completion of the evaluation gate. */
+    private fun evaluateNow(window: AutoSkipWindow, config: AutoSkipRuntimeConfig, revision: Long): Boolean {
+        if (!SkipPolicy.allowApp(appContext, window.packageName)) return false
+        val root = activeRoot(window) ?: return false
+        if (!config.shouldProcess(window.packageName)) return false
+        val rules = repository.executableRules(window.packageName, window.activity, config.ruleDataGeneration)
+        val matcher = matcherFor(config.ruleDataGeneration)
+        val match = if (rules.isEmpty()) null else matcher.findMatch(root, rules)
+        if (SkipPolicy.dry(appContext)) {
+            if (revision == SkipPolicy.revision && !repository.isProtected(window.packageName, window.activity)) {
+                SkipPolicy.latestPreview = buildString {
+                    append(window.packageName).append(" · ")
+                    if (match == null) {
+                        append(if (rules.isEmpty()) appContext.getString(R.string.skip_extra_simulation_no_rules)
+                            else appContext.getString(R.string.skip_extra_simulation_no_match))
+                    } else {
+                        val box = android.graphics.Rect().also { match.node.getBoundsInScreen(it) }
+                        append(match.rule.name).append(" · ").append(match.node.className)
+                        append(" ").append(box.toShortString()).append(" → ").append(match.points.firstOrNull())
+                    }
+                }
+            }
+            return false
+        }
+        if (match == null) return false
+        val rule = match.rule
+        if (match.node.windowId != window.id || windows.current !== window || !canClick(window.packageName, rule)) {
+            return false
+        }
+        if (rule.delayMs <= 0L) {
+            clickMatched(window, matcher, rule, match.points, config, revision)
+            return false
+        }
+        val future = executor.schedule({
+            delayedClick = null
+            try {
+                val currentMatch = revalidate(window, matcher, rule, config) ?: return@schedule
+                if (canClick(window.packageName, rule)) {
+                    clickMatched(window, matcher, rule, currentMatch.points, config, revision)
+                }
+            } catch (error: Throwable) {
+                errorReporter("delayed_click", error)
+            } finally {
+                finishEvaluation()
+            }
+        }, rule.delayMs, TimeUnit.MILLISECONDS)
+        delayedClick = DelayedClick(window, future)
         return true
     }
 
-    private fun scheduleDelayedClick(
-        activePackageName: String,
-        activity: String,
+    private fun revalidate(
+        window: AutoSkipWindow,
         matcher: AutoSkipRuleMatcher,
         rule: AutoSkipRule,
-        runtimeConfig: AutoSkipRuntimeConfig,
-        delayMs: Long
-    ): Boolean {
-        return runCatching {
-            executor.schedule(
-                {
-                    try {
-                        clickIfStillMatched(activePackageName, activity, matcher, rule, runtimeConfig)
-                    } catch (error: Throwable) {
-                        errorReporter("delayed_click", error)
-                    } finally {
-                        finishEvaluation()
-                    }
-                },
-                delayMs,
-                TimeUnit.MILLISECONDS
-            )
-            false
-        }.getOrDefault(true)
-    }
-
-    private fun clickIfStillMatched(
-        activePackageName: String,
-        activity: String,
-        matcher: AutoSkipRuleMatcher,
-        rule: AutoSkipRule,
-        scheduledConfig: AutoSkipRuntimeConfig
-    ) {
-        val latestConfig = refreshRuntimeConfig("delayed_click_config") ?: return
-        val refreshedRoot = service.rootInActiveWindow ?: return
-        val refreshedPackageName = activePackageName(refreshedRoot, activePackageName)
-        if (refreshedPackageName != activePackageName) return
-        val currentRules = repository.executableRules(
-            refreshedPackageName,
-            activity,
-            latestConfig.ruleDataGeneration
-        )
-        if (!isRuleExecutionCurrent(
-                expectedGeneration = scheduledConfig.ruleDataGeneration,
-                currentConfig = latestConfig,
-                packageName = refreshedPackageName,
-                rule = rule,
-                executableRules = currentRules
-            )
-        ) return
-        val refreshedMatch = matcher.findMatch(refreshedRoot, listOf(rule)) ?: return
-        if (!canClick(activePackageName, rule)) return
-        clickMatched(activePackageName, activity, matcher, refreshedMatch, latestConfig)
+        config: AutoSkipRuntimeConfig
+    ): AutoSkipMatchResult? {
+        val root = activeRoot(window) ?: return null
+        val latest = refreshRuntimeConfig("click_config") ?: return null
+        if (latest != config || matcherFor(latest.ruleDataGeneration) !== matcher) return null
+        val rules = repository.executableRules(window.packageName, window.activity, latest.ruleDataGeneration)
+        if (!isRuleExecutionCurrent(config.ruleDataGeneration, latest, window.packageName, rule, rules)) return null
+        return matcher.findMatch(root, listOf(rule))?.takeIf {
+            !executor.isShutdown && it.node.windowId == window.id && windows.current === window
+        }
     }
 
     private fun clickMatched(
-        activePackageName: String,
-        activity: String,
+        window: AutoSkipWindow,
         matcher: AutoSkipRuleMatcher,
-        match: AutoSkipMatchResult,
-        runtimeConfig: AutoSkipRuntimeConfig
+        rule: AutoSkipRule,
+        points: List<Point>,
+        config: AutoSkipRuntimeConfig,
+        revision: Long
     ) {
-        val expectedWindowId = match.node.windowId
+        if (revision != SkipPolicy.revision || SkipPolicy.dry(appContext)) return
         val result = clickExecutor.execute(
-            match.rule,
-            match.node,
-            match.points,
-            runtimeConfig,
-            verifier = {
-                verifyClickResult(matcher, match.rule, activePackageName, runtimeConfig)
-            },
+            rule,
+            points,
+            config,
+            verifier = { verifyClickResult(matcher, rule, window) },
             asynchronousVerifier = AutoSkipAsyncVerifier { clickResult, verifier, retry ->
                 scheduleVerifyResult(
-                    VerificationContext(activePackageName, activity, match.rule, clickResult),
+                    VerificationContext(window.packageName, window.activity, rule, clickResult),
                     verifier,
                     retry
                 )
             },
-            attemptValidator = { point ->
-                isClickAttemptStillValid(
-                    activePackageName = activePackageName,
-                    activity = activity,
-                    expectedWindowId = expectedWindowId,
-                    matcher = matcher,
-                    rule = match.rule,
-                    expectedGeneration = runtimeConfig.ruleDataGeneration,
-                    point = point
-                )
+            nodeForAttempt = { point ->
+                if (revision != SkipPolicy.revision || SkipPolicy.dry(appContext)) null
+                else revalidate(window, matcher, rule, config)?.takeIf { point in it.points }?.node
             }
         )
         if (result.success) {
-            markClickCooldown(activePackageName, match.rule)
-            return
+            markClickCooldown(window.packageName, rule)
+        } else {
+            recordClickResult(window.packageName, window.activity, rule, result)
         }
-        recordClickResult(activePackageName, activity, match.rule, result)
-    }
-
-    private fun isClickAttemptStillValid(
-        activePackageName: String,
-        activity: String,
-        expectedWindowId: Int,
-        matcher: AutoSkipRuleMatcher,
-        rule: AutoSkipRule,
-        expectedGeneration: Long,
-        point: Point
-    ): Boolean {
-        val latestConfig = refreshRuntimeConfig("click_attempt_config") ?: return false
-        return runCatching {
-            val root = service.rootInActiveWindow ?: return@runCatching false
-            val currentPackageName = activePackageName(root, activePackageName)
-            if (currentPackageName != activePackageName || root.windowId != expectedWindowId) {
-                return@runCatching false
-            }
-            val currentRules = repository.executableRules(
-                currentPackageName,
-                activity,
-                latestConfig.ruleDataGeneration
-            )
-            if (!isRuleExecutionCurrent(
-                    expectedGeneration = expectedGeneration,
-                    currentConfig = latestConfig,
-                    packageName = currentPackageName,
-                    rule = rule,
-                    executableRules = currentRules
-                )
-            ) return@runCatching false
-            val currentMatch = matcher.findMatch(root, listOf(rule)) ?: return@runCatching false
-            currentMatch.points.any { currentPoint -> currentPoint == point }
-        }.onFailure { error ->
-            errorReporter("click_attempt_guard", error)
-        }.getOrDefault(false)
     }
 
     private fun refreshRuntimeConfig(stage: String): AutoSkipRuntimeConfig? {
@@ -341,14 +333,9 @@ class AutoSkipEngine(
     private fun verifyClickResult(
         matcher: AutoSkipRuleMatcher,
         rule: AutoSkipRule,
-        expectedPackageName: String,
-        runtimeConfig: AutoSkipRuntimeConfig
+        window: AutoSkipWindow
     ): AutoSkipClickVerification {
-        val root = service.rootInActiveWindow ?: return AutoSkipClickVerification(true, "ok; verified: window changed")
-        val currentPackageName = activePackageName(root, expectedPackageName)
-        if (currentPackageName != expectedPackageName || !runtimeConfig.shouldProcess(currentPackageName)) {
-            return AutoSkipClickVerification(true, "ok; verified: window changed")
-        }
+        val root = activeRoot(window) ?: return AutoSkipClickVerification(true, "ok; verified: window changed")
         val stillMatched = matcher.findMatch(root, listOf(rule)) != null
         return if (stillMatched) {
             AutoSkipClickVerification(false, "ok; verified: target still visible")
@@ -361,7 +348,8 @@ class AutoSkipEngine(
         val now = SystemClock.uptimeMillis()
         pruneClickCooldowns(now)
         val lastApp = lastAppClickAt[packageName] ?: 0L
-        if (now - lastApp < APP_COOLDOWN_MS) return false
+        val cooldown = appContext.featurePrefs().getLong("cooldown:$packageName", APP_COOLDOWN_MS)
+        if (lastApp != 0L && now - lastApp < cooldown) return false
         val lastRule = lastRuleClickAt[rule.id]
         if (lastRule != null) {
             if (now - lastRule < rule.cooldownMs) return false
@@ -371,12 +359,8 @@ class AutoSkipEngine(
     }
 
     private fun pruneClickCooldowns(now: Long) {
-        removeExpiredCooldownEntries(lastAppClickAt, now, APP_COOLDOWN_MS)
+        removeExpiredCooldownEntries(lastAppClickAt, now, 3_600_000L)
         boundCooldownEntries(lastRuleClickAt, MAX_RULE_COOLDOWN_ENTRIES)
-    }
-
-    private fun activePackageName(root: AccessibilityNodeInfo, fallback: String): String {
-        return root.packageName?.toString()?.takeIf { it.isNotBlank() } ?: fallback
     }
 
     private fun isSupportedEvent(eventType: Int): Boolean {
@@ -393,10 +377,19 @@ class AutoSkipEngine(
         val result: AutoSkipExecutionResult
     )
 
+    private data class DelayedClick(val window: AutoSkipWindow, val future: ScheduledFuture<*>)
+
+    private data class MatcherCache(
+        val width: Int,
+        val height: Int,
+        val generation: Long,
+        val matcher: AutoSkipRuleMatcher
+    )
+
     private data class PendingEvaluation(
-        val packageName: String,
-        val activity: String,
-        val runtimeConfig: AutoSkipRuntimeConfig
+        val window: AutoSkipWindow,
+        val runtimeConfig: AutoSkipRuntimeConfig,
+        val revision: Long = SkipPolicy.revision
     )
 
     companion object {

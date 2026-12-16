@@ -7,7 +7,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Menu
-import android.view.MenuItem
 import android.view.View
 import androidx.appcompat.widget.SearchView
 import androidx.viewpager2.widget.ViewPager2
@@ -26,7 +25,6 @@ class AppInfoActivity : BaseActivity<ActivityAppInfoBinding>() {
     private var lastQuery: String = ""
     private val mainHandler = Handler(Looper.getMainLooper())
     private var packageCheckExecutor: ExecutorService? = null
-    private var searchMenuItem: MenuItem? = null
     
     private val pageChangeCallback = object : ViewPager2.OnPageChangeCallback() {
         override fun onPageSelected(position: Int) {
@@ -70,7 +68,10 @@ class AppInfoActivity : BaseActivity<ActivityAppInfoBinding>() {
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menuInflater.inflate(R.menu.menu_app_info, menu)
         val item = menu.findItem(R.id.action_search)
-        searchMenuItem = item
+        bindSearchBack(item) {
+            lastQuery = ""
+            dispatchSearchQuery("")
+        }
         val sv = item.actionView as? SearchView
 
         sv?.queryHint = getString(R.string.app_info_search_hint)
@@ -88,30 +89,7 @@ class AppInfoActivity : BaseActivity<ActivityAppInfoBinding>() {
                 return true
             }
         })
-
-        item.setOnActionExpandListener(object : MenuItem.OnActionExpandListener {
-            override fun onMenuItemActionExpand(item: MenuItem): Boolean {
-                setCustomBackEnabled(true)
-                return true
-            }
-
-            override fun onMenuItemActionCollapse(item: MenuItem): Boolean {
-                lastQuery = ""
-                dispatchSearchQuery("")
-                setCustomBackEnabled(false)
-                return true
-            }
-        })
         return true
-    }
-
-    override fun onBackAction(): Boolean {
-        return if (searchMenuItem?.isActionViewExpanded == true) {
-            searchMenuItem?.collapseActionView()
-            false
-        } else {
-            super.onBackAction()
-        }
     }
 
     @SuppressLint("SetTextI18n")

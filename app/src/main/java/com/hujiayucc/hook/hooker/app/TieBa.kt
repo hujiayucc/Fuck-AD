@@ -16,7 +16,7 @@ object TieBa : Hooker() {
 
     override fun XposedModuleInterface.PackageReadyParam.onPackageReady() {
         "com.baidu.sdk.container.widget.RectangleCountDownView".toClassOrNull()
-            ?.methodOrNull("onDraw")
+            ?.methodOrNull("onDraw", android.graphics.Canvas::class.java)
             ?.hook {
                 after {
                     val textView = instance as? TextView ?: return@after

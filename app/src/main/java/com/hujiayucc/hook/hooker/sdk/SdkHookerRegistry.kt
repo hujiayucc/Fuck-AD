@@ -1,6 +1,8 @@
 package com.hujiayucc.hook.hooker.sdk
 
+import com.hujiayucc.hook.ModuleMain
 import com.hujiayucc.hook.data.SdkHookerConfig
+import io.github.libxposed.api.XposedModuleInterface
 import com.hujiayucc.hook.hooker.util.Hooker
 
 data class SdkHookerTarget(
@@ -304,4 +306,21 @@ object SdkHookerRegistry {
             )
         )
     )
+
+    private val byId = targets.associateBy { it.id }
+
+    internal fun install(
+        target: SdkHookerTarget,
+        param: XposedModuleInterface.PackageReadyParam,
+        loader: ClassLoader? = null
+    ) {
+        SdkHookerConfig.installIfEnabled(ModuleMain.prefs, param.packageName, target.id) {
+            if (loader == null) target.hooker.call(param)
+            else target.hooker.callWithClassLoader(param, loader)
+        }
+    }
+
+    internal fun install(id: String, param: XposedModuleInterface.PackageReadyParam, loader: ClassLoader?) {
+        install(byId.getValue(id), param, loader)
+    }
 }

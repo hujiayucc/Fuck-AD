@@ -4,11 +4,13 @@ import android.os.Handler
 import android.os.Looper
 
 internal object HookerRetryScheduler {
+    private val main = Handler(Looper.getMainLooper())
+
     fun post(block: () -> Unit) {
-        Handler(Looper.getMainLooper()).post(block)
+        main.post(block)
     }
 
     fun postDelayed(delayMillis: Long, block: () -> Unit) {
-        Handler(Looper.getMainLooper()).postDelayed(block, delayMillis)
+        main.postDelayed(block, delayMillis)
     }
 }

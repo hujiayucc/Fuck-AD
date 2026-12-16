@@ -14,6 +14,7 @@ internal class HookInstaller(
 ) {
 
     fun install(executable: Executable, dsl: HookDsl) {
+        if (!Loader.isAuthorized()) return
         val installKey = executable.installKey()
         if (!installedHookKeys.add(installKey)) {
             HookerLogger.hookDebug("Skip duplicate hook: ${executable.toGenericString()}")
@@ -22,6 +23,7 @@ internal class HookInstaller(
 
         try {
             val handle = module.hook(executable).intercept { hookChain ->
+                if (!Loader.isAuthorized()) return@intercept hookChain.proceed()
                 val callback = InstalledHookCallback(executable, hookChain)
 
                 dsl.replaceBlock?.let { replace ->

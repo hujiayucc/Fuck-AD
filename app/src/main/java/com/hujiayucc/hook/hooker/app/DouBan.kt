@@ -1,8 +1,6 @@
 package com.hujiayucc.hook.hooker.app
 
 import com.hujiayucc.hook.annotation.Run
-import com.hujiayucc.hook.hooker.sdk.GDT
-import com.hujiayucc.hook.hooker.sdk.Pangle
 import com.hujiayucc.hook.hooker.util.Hooker
 import io.github.libxposed.api.XposedModuleInterface
 
@@ -16,8 +14,7 @@ import io.github.libxposed.api.XposedModuleInterface
 )
 object DouBan : Hooker() {
     override fun XposedModuleInterface.PackageReadyParam.onPackageReady() {
-        Pangle.call(this)
-        GDT.call(this)
+        loadSdk(this, pangle = true, gdt = true)
         "com.douban.ad.h0".toClassOrNull()
             ?.method("run")
             ?.hook { replaceUnit {} }
@@ -27,11 +24,11 @@ object DouBan : Hooker() {
             ?.hook { replaceUnit {} }
 
         "com.douban.ad.k0".toClassOrNull()
-            ?.method("d")
+            ?.uniqueMethodOrNull("d")
             ?.hook { replaceUnit {} }
 
         "com.douban.ad.AdView".toClassOrNull()
-            ?.method("b")
+            ?.uniqueMethodOrNull("b")
             ?.hook { replaceUnit {} }
 
         "com.douban.ad.t".toClassOrNull()
@@ -39,7 +36,7 @@ object DouBan : Hooker() {
             ?.hook { replaceUnit {} }
 
         $$"com.douban.frodo.splash.SplashAdNewRequestor$c".toClassOrNull()
-            ?.method("handleMessage")
+            ?.method("handleMessage", android.os.Message::class.java)
             ?.hook { replaceUnit {} }
     }
 }

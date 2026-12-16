@@ -28,7 +28,7 @@ object BaiduPan : Hooker() {
             }
 
         "com.beizi.fusion.widget.SkipView".toClassOrNull()
-            ?.methodOrNull("onTextChanged")
+            ?.methodOrNull("onTextChanged", CharSequence::class.java, Integer.TYPE, Integer.TYPE, Integer.TYPE)
             ?.hook {
                 after {
                     val view = instance<TextView>()

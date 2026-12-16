@@ -10,11 +10,24 @@ This guide is for Fuck AD contributors. It explains how to write Hookers for new
 - `app/src/main/java/com/hujiayucc/hook/hooker/util/Hooker.kt`: the Hooker base class and Hook DSL.
 - `app/src/main/java/com/hujiayucc/hook/ModuleMain.kt`: the Hooker dispatch entry point.
 
+## Build and verify
+
+Use JDK 17, Android SDK 37 and Build Tools 36.0.0. Initialize the Android submodules, then run the unit tests and APK metadata check.
+
+```sh
+git submodule update --init author gkd
+./gradlew :app:testDebugUnitTest :author:testDebugUnitTest :app:verifyDebugXposedApk
+```
+
+Gradle generates `META-INF/xposed/scope.list` from [scopes.txt](app/src/main/xposed/scopes.txt). Keep the source list sorted and unique. For a host that needs a local AAPT2 binary, add `-Pandroid.aapt2FromMavenOverride=/absolute/path/to/aapt2` to the command.
+
+Release packaging requires an untracked `keystore.properties` at the repository root with `storeFile`, `storePassword`, `keyAlias` and `keyPassword`. The keystore must exist. Missing configuration stops the build. Keep credentials and signing keys out of version control.
+
 ## Runtime Model
 
 `ModuleMain.onPackageReady()` runs when a target app process is ready:
 
-1. It looks up app-specific Hookers with `HookerRegistry.create(packageName)`.
+1. It checks the signed authorization. If valid, it looks up app-specific Hookers using `HookerRegistry.create(packageName)`. Signed-out, expired and unavailable sessions leave the host running with its original behavior.
 2. It runs built-in Hookers and app-specific Hookers.
 3. If the package has no app-specific Hooker, it uses `SdkHookerResolver` to detect advertising SDK marker classes, then runs the matching SDK Hookers according to `SdkHookerConfig`.
 
@@ -22,7 +35,7 @@ Choose the target type before adding a new Hooker:
 
 - For one specific app: place it under `hooker/app/` and register it in `HookerRegistry`.
 - For a reusable advertising SDK: place it under `hooker/sdk/` and register it in `SdkHookerRegistry`.
-- If an app-specific Hooker also needs to disable SDK ads, call `loadSdk()` or `loadAllSDK()` inside that App Hooker.
+- App Hookers can request individual SDKs through `loadSdk()`. All installations check `SdkHookerConfig`.
 
 ## Writing An App Hooker
 
@@ -66,13 +79,13 @@ Recommendations:
 Add the package mapping to `appHookers` in `HookerRegistry.kt`:
 
 ```kotlin
-"com.example.app" to listOf({ ExampleApp })
+"com.example.app" to listOf(ExampleApp)
 ```
 
 If one package needs multiple Hookers, put them in the same list:
 
 ```kotlin
-"com.example.app" to listOf({ ExampleSplash }, { ExampleFeed })
+"com.example.app" to listOf(ExampleSplash, ExampleFeed)
 ```
 
 After registration, `ModuleMain` automatically creates and runs these Hookers when that package loads.
@@ -116,7 +129,7 @@ Notes for packed Hookers:
 
 ## Writing An SDK Hooker
 
-SDK Hookers are used to disable common advertising SDK initialization, loading, and display methods. Most SDK Hookers can extend `SimpleSdkHooker`:
+`SimpleSdkHooker` can observe SDK initialization, loading and display methods.
 
 ```kotlin
 package com.hujiayucc.hook.hooker.sdk
@@ -139,22 +152,18 @@ object ExampleSdk : SimpleSdkHooker() {
 
 - `hookClassMethods(className, vararg methodNames)`: hooks named methods when the class exists.
 - `Class<*>.hookMethods(vararg names)`: hooks methods with matching names on a class.
-- `Method.replaceWithDefault()`: returns a safe default value based on the method return type, such as `false`, `0`, an empty string, or `null`.
+- `Method.replaceWithDefault()` observes an invocation in `after` and logs the stage in debug mode. It keeps the original result and callbacks.
 
 ### Register The SDK Hooker
 
-After adding a new SDK Hooker, update `SdkHookerRegistry.kt` in three places:
-
-1. Add the object to the `hookers` list.
-2. Add a new `SdkHookerTarget` to `targets`.
-3. Provide stable `markerClasses`.
+Add an entry to `SdkHookerRegistry.targets` with the SDK id, Hooker object and ordered marker classes. The first marker is core, the next two are strong, and the remaining markers are compatibility hints.
 
 ```kotlin
-SdkHookerTarget(
+tieredTarget(
     id = SdkHookerConfig.EXAMPLE,
     name = "Example Ads",
     hooker = ExampleSdk,
-    markerClasses = listOf(
+    orderedMarkers = listOf(
         "com.example.ads.ExampleAdSdk",
         "com.example.ads.SplashAd",
         "com.example.ads.RewardAd"
@@ -176,7 +185,7 @@ val sdkComponentPrefixes = linkedMapOf(
 )
 ```
 
-`SdkHookerResolver` checks `markerClasses.any { classLoader.loadClass(it) }` to decide whether the target app contains the SDK. Too few marker classes may miss SDKs; overly broad markers may cause false positives. Prefer official SDK entry classes, ad type classes, adapter classes, and ad Activities.
+`SdkHookerResolver` assigns high confidence to a core hit or two strong hits, medium confidence to one strong hit and low confidence to at least two compatibility hits. A single compatibility hit is insufficient.
 
 ## Reusing SDK Hookers In An App Hooker
 
@@ -193,9 +202,9 @@ override fun XposedModuleInterface.PackageReadyParam.onPackageReady() {
 Available helpers:
 
 - `loadSdk(this, pangle = true, gdt = true, kw = true)`: loads selected built-in SDK Hookers.
-- `loadAllSDK(this)`: loads the GDT, KW, and Pangle SDK Hookers.
+- The additional `mimo` and `smartDigiMkt` flags also default to `false`.
 
-If another SDK Hooker must be reused, either extend `loadSdk()` with a minimal parameter change or call the target Hooker through `callWithClassLoader()`. Keep the change as small as possible.
+Use `SdkHookerRegistry.install(id, param, classLoader)` for other registered targets so manual loading respects per-app SDK switches.
 
 ## Common Hook DSL Patterns
 
@@ -239,7 +248,7 @@ Inside `replace {}`, you can read `args` and `thisObject`, then return the type 
 ```kotlin
 method.hook {
     before {
-        // Modify args or record state.
+        // Inspect args or record state.
     }
 }
 ```
@@ -275,11 +284,12 @@ method.hook {
 
 - `"class.name".toClass()`: loads a class with the current ClassLoader and throws on failure.
 - `"class.name".toClassOrNull()`: returns `null` when the class does not exist.
-- `Class<*>.method(name, vararg parameterTypes)`: finds a method.
+- `Class<*>.method(name, vararg parameterTypes)` requires an exact signature. Omitting the parameter types selects a zero-argument method.
+- `uniqueMethodOrNull(name)` requires exactly one candidate when the descriptor is unknown. Ambiguous overloads are skipped.
 - `Class<*>.methodOrNull(name, vararg parameterTypes)`: returns `null` if lookup fails.
 - `Class<*>.methodExact(...)`: finds a method by exact parameter types.
 - `Class<*>.methods(name)`: finds all declared methods with the given name.
-- `Class<*>.methods`: returns declared methods of the class.
+- `Class<*>.cachedDeclaredMethods()` returns the declared methods of the class.
 - `Array<Method>?.hook { ... }` / `List<Method>.hook { ... }`: batch hooks methods.
 - `getField(obj, name)` / `setField(obj, name, value)`: accesses fields.
 - `runMain { ... }` / `runMainDelayed(delay) { ... }`: runs UI work on the main thread.
@@ -288,7 +298,7 @@ method.hook {
 
 - Prefer precise hooks: use explicit class names, method names, parameters, and return types.
 - Prefer null-safe lookup: use `toClassOrNull()` and `methodOrNull()` for unstable targets.
-- Be careful with batch hooks: `methods.hook {}` affects every method in the class and should only be used when verified safe.
+- Use `methods(name).hook { }` only after checking every overload of the specified name.
 - Avoid duplicate installation: the base class already deduplicates with `installedHookKeys` and `completedHookerKeys`.
 - Limit the process scope: use `isMainProcess(this)` when only the main process needs the hook.
 - Do not break core app features: SDK methods may return defaults, but app business classes must be checked against login, payment, playback, downloads, and other normal flows.
@@ -301,7 +311,7 @@ method.hook {
 - If a hook does not work, first check whether the package is in the LSPosed scope and whether the target app was restarted.
 - If a class cannot be found, check the target app version, process name, ClassLoader, and whether the app is packed.
 - If the SDK fallback does not run, check whether the package already has an App Hooker. Packages with App Hookers must call `loadSdk()` manually.
-- If an SDK is detected incorrectly, tune `markerClasses` instead of relying on overly generic class names.
+- If SDK detection is incorrect, check the ordering and specificity of `orderedMarkers`.
 
 ## Submission Checklist
 

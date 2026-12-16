@@ -41,10 +41,7 @@ class AutoSkipAppAdapter(
             appSwitch.setOnCheckedChangeListener(null)
             appSwitch.isChecked = app.enabled
             appSwitch.setOnCheckedChangeListener { _, isChecked ->
-                if (app.enabled != isChecked) {
-                    app.enabled = isChecked
-                    onAppEnabledChanged(app, isChecked)
-                }
+                onAppEnabledChanged(app, isChecked)
             }
             root.setOnClickListener { appSwitch.isChecked = !appSwitch.isChecked }
         }

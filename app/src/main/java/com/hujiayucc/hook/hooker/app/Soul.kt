@@ -13,7 +13,7 @@ import io.github.libxposed.api.XposedModuleInterface
 object Soul : Hooker() {
     override fun XposedModuleInterface.PackageReadyParam.onPackageReady() {
         "cn.soulapp.android.ad.ui.HotAdActivity".toClassOrNull()
-            ?.method("onCreate")
+            ?.method("onCreate", android.os.Bundle::class.java)
             ?.hook {
                 before {
                     instance<Activity>().finish()

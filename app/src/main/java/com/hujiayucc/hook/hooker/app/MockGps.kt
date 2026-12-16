@@ -19,7 +19,7 @@ object MockGps : Hooker() {
     override fun XposedModuleInterface.PackageReadyParam.onPackageReady() {
         loadSdk(this, kw = true)
         "androidx.appcompat.widget.AppCompatImageView".toClassOrNull()
-            ?.method("setImageDrawable")
+            ?.method("setImageDrawable", android.graphics.drawable.Drawable::class.java)
             ?.hook {
                 after {
                     val view = instance as View

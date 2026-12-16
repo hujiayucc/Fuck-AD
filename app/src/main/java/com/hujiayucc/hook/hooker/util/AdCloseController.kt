@@ -4,7 +4,9 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.View
+import androidx.core.view.isVisible
 import android.view.ViewParent
+import java.lang.ref.WeakReference
 import java.util.Collections
 import java.util.WeakHashMap
 
@@ -22,13 +24,19 @@ internal object AdCloseController {
         synchronized(pending) {
             if (!pending.add(view)) return
         }
-        mainHandler.postDelayed({ attempt(view, reason, delayMs, 0) }, delayMs.coerceIn(100L, 600L))
+        val reference = WeakReference(view)
+        mainHandler.postDelayed({ attempt(reference, reason, 0) }, delayMs.coerceIn(100L, 600L))
     }
 
-    private fun attempt(view: View, reason: String, delayMs: Long, retry: Int) {
+    private fun attempt(reference: WeakReference<View>, reason: String, retry: Int) {
+        val view = reference.get() ?: return
+        if (!Loader.isAuthorized()) {
+            pending.remove(view)
+            return
+        }
         if (!isEligible(view)) {
             if (retry < 5) {
-                mainHandler.postDelayed({ attempt(view, reason, delayMs, retry + 1) }, 180L)
+                mainHandler.postDelayed({ attempt(reference, reason, retry + 1) }, 180L)
             } else {
                 pending.remove(view)
             }
@@ -75,7 +83,10 @@ internal object AdCloseController {
     }
 
     private fun verify(view: View, reason: String) {
-        mainHandler.postDelayed({
+        val reference = WeakReference(view)
+        mainHandler.postDelayed(Loader.guarded {
+            val view = reference.get() ?: return@guarded
+            if (!view.isShown || !view.isAttachedToWindow) runCatching { Dismissals.confirmed(view.context) }
             HookerLogger.hookDebug(
                 "[AdHook] stage=verify target=${describe(view)} reason=$reason " +
                     "shown=${runCatching { view.isShown }.getOrDefault(false)}"
@@ -85,7 +96,7 @@ internal object AdCloseController {
 
     private fun isVisibleAttached(view: View): Boolean {
         return runCatching {
-            view.isShown && view.visibility == View.VISIBLE && view.isEnabled && view.isAttachedToWindow
+            view.isShown && view.isVisible && view.isEnabled && view.isAttachedToWindow
         }.getOrDefault(false)
     }
 

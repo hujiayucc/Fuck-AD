@@ -9,11 +9,24 @@
 - `app/src/main/java/com/hujiayucc/hook/hooker/util/Hooker.kt`：Hooker 基类和 Hook DSL。
 - `app/src/main/java/com/hujiayucc/hook/ModuleMain.kt`：Hooker 调度入口。
 
+## 构建与验证
+
+使用 JDK 17、Android SDK 37 和 Build Tools 36.0.0。初始化 Android 依赖的子模块后，执行单元测试和 APK 元数据检查。
+
+```sh
+git submodule update --init author gkd
+./gradlew :app:testDebugUnitTest :author:testDebugUnitTest :app:verifyDebugXposedApk
+```
+
+Gradle 根据 [scopes.txt](app/src/main/xposed/scopes.txt) 生成 `META-INF/xposed/scope.list`。按包名排序并去重。需要本地 AAPT2 的环境可在命令后追加 `-Pandroid.aapt2FromMavenOverride=/absolute/path/to/aapt2`。
+
+正式构建需要在项目根目录配置未纳入版本控制的 `keystore.properties`，包含 `storeFile`、`storePassword`、`keyAlias` 和 `keyPassword`。密钥库文件必须存在，配置缺失会停止发布构建。请勿提交密钥或密码。
+
 ## 运行模型
 
 `ModuleMain.onPackageReady()` 会在目标应用进程就绪时执行：
 
-1. 通过 `HookerRegistry.create(packageName)` 查找特定应用 Hooker。
+1. 先校验授权，授权有效时通过 `HookerRegistry.create(packageName)` 查找应用 Hooker。未登录、凭证失效或配置不可用时保留宿主原有行为。
 2. 运行内置 Hooker 和应用 Hooker。
 3. 如果当前包没有特定应用 Hooker，则通过 `SdkHookerResolver` 检测广告 SDK marker class，并按 `SdkHookerConfig` 设置运行对应 SDK Hooker。
 
@@ -21,7 +34,7 @@
 
 - 只针对某个 App：放在 `hooker/app/`，并注册到 `HookerRegistry`。
 - 针对通用广告 SDK：放在 `hooker/sdk/`，并注册到 `SdkHookerRegistry`。
-- 某个 App 需要额外禁用 SDK：在 App Hooker 中调用 `loadSdk()` 或 `loadAllSDK()`。
+- 在应用 Hooker 中使用 `loadSdk()` 按需加载 SDK。所有安装入口都会检查 `SdkHookerConfig` 中的开关。
 
 ## 编写 App Hooker
 
@@ -65,13 +78,13 @@ object ExampleApp : Hooker() {
 在 `HookerRegistry.kt` 的 `appHookers` 中追加包名映射：
 
 ```kotlin
-"com.example.app" to listOf({ ExampleApp })
+"com.example.app" to listOf(ExampleApp)
 ```
 
 如果同一个包需要多个 Hooker，可以放入同一个 list：
 
 ```kotlin
-"com.example.app" to listOf({ ExampleSplash }, { ExampleFeed })
+"com.example.app" to listOf(ExampleSplash, ExampleFeed)
 ```
 
 注册后，`ModuleMain` 会在该包加载时自动创建并执行这些 Hooker。
@@ -115,7 +128,7 @@ object ProtectedApp : Hooker() {
 
 ## 编写 SDK Hooker
 
-SDK Hooker 用于禁用通用广告 SDK 的加载、展示、初始化等方法。大多数 SDK Hooker 可以继承 `SimpleSdkHooker`：
+使用 `SimpleSdkHooker` 可以观察 SDK 初始化、加载和展示方法。
 
 ```kotlin
 package com.hujiayucc.hook.hooker.sdk
@@ -138,22 +151,18 @@ object ExampleSdk : SimpleSdkHooker() {
 
 - `hookClassMethods(className, vararg methodNames)`：类存在时 Hook 指定方法名。
 - `Class<*>.hookMethods(vararg names)`：对一个类的同名方法批量 Hook。
-- `Method.replaceWithDefault()`：根据返回值类型返回安全默认值，例如 `false`、`0`、空字符串或 `null`。
+- `Method.replaceWithDefault()` 在 `after` 中观察调用并记录调试日志，保留原始返回值和回调。
 
 ### 注册 SDK Hooker
 
-新增 SDK Hooker 后，需要在 `SdkHookerRegistry.kt` 做三件事：
-
-1. 将对象加入 `hookers` 列表。
-2. 在 `targets` 中新增 `SdkHookerTarget`。
-3. 提供足够稳定的 `markerClasses`。
+在 `SdkHookerRegistry.targets` 中添加 SDK ID、Hooker 对象和按可信度排序的特征类。第一个是核心特征，接下来两个是强特征，其余是兼容性特征。
 
 ```kotlin
-SdkHookerTarget(
+tieredTarget(
     id = SdkHookerConfig.EXAMPLE,
     name = "Example Ads",
     hooker = ExampleSdk,
-    markerClasses = listOf(
+    orderedMarkers = listOf(
         "com.example.ads.ExampleAdSdk",
         "com.example.ads.SplashAd",
         "com.example.ads.RewardAd"
@@ -175,7 +184,7 @@ val sdkComponentPrefixes = linkedMapOf(
 )
 ```
 
-`SdkHookerResolver` 会通过 `markerClasses.any { classLoader.loadClass(it) }` 判断目标应用是否包含该 SDK。marker class 太少会漏判，太宽泛会误判；优先选择 SDK 官方入口类、广告类型类、适配器类和广告 Activity。
+`SdkHookerResolver` 将一个核心特征或两个强特征判为高可信度，一个强特征判为中可信度，两个及以上兼容性特征判为低可信度。仅匹配一个兼容性特征时跳过。
 
 ## 在 App Hooker 中复用 SDK Hooker
 
@@ -192,9 +201,9 @@ override fun XposedModuleInterface.PackageReadyParam.onPackageReady() {
 可用工具：
 
 - `loadSdk(this, pangle = true, gdt = true, kw = true)`：加载指定内置 SDK Hooker。
-- `loadAllSDK(this)`：加载 GDT、KW、Pangle 三个常用 SDK Hooker。
+- 还支持 `mimo` 和 `smartDigiMkt` 参数，默认均为 `false`。
 
-如需复用其他 SDK Hooker，可参考 `loadSdk()` 的实现扩展参数或直接调用对应 Hooker 的 `callWithClassLoader()`，但应保持最小改动。
+复用其他已注册的 SDK 时调用 `SdkHookerRegistry.install(id, param, classLoader)`，确保手动加载也遵循每个应用的 SDK 开关。
 
 ## Hook DSL 常用写法
 
@@ -274,11 +283,12 @@ method.hook {
 
 - `"class.name".toClass()`：用当前 ClassLoader 加载类，失败会抛异常。
 - `"class.name".toClassOrNull()`：类不存在时返回 `null`。
-- `Class<*>.method(name, vararg parameterTypes)`：查找方法。
+- `Class<*>.method(name, vararg parameterTypes)` 精确匹配签名，省略参数类型时只匹配无参方法。
+- 无法确认参数类型时使用 `uniqueMethodOrNull(name)`，有多个候选重载时跳过。
 - `Class<*>.methodOrNull(name, vararg parameterTypes)`：查找失败返回 `null`。
 - `Class<*>.methodExact(...)`：按参数精确查找。
 - `Class<*>.methods(name)`：查找指定名称的所有声明方法。
-- `Class<*>.methods`：获取类的声明方法集合。
+- `Class<*>.cachedDeclaredMethods()` 获取该类声明的方法。
 - `Array<Method>?.hook { ... }` / `List<Method>.hook { ... }`：批量 Hook。
 - `getField(obj, name)` / `setField(obj, name, value)`：访问字段。
 - `runMain { ... }` / `runMainDelayed(delay) { ... }`：切到主线程执行 UI 操作。
@@ -287,7 +297,7 @@ method.hook {
 
 - 优先精确 Hook：明确类名、方法名、参数和返回类型，避免过宽匹配。
 - 优先空安全：对非稳定类使用 `toClassOrNull()`、`methodOrNull()`。
-- 谨慎批量 Hook：`methods.hook {}` 会影响类内所有方法，只有确认安全时使用。
+- 使用 `methods(name).hook { }` 批量处理前，核对该名称下的全部重载。
 - 避免重复安装：基类已通过 `installedHookKeys` 和 `completedHookerKeys` 做去重，不要自行重复调用同一 Hooker。
 - 控制进程范围：只需要主进程时使用 `isMainProcess(this)`。
 - 不要吞掉核心功能：广告 SDK 可以返回默认值，但 App 业务类要确认不会影响登录、支付、播放、下载等正常功能。
@@ -300,7 +310,7 @@ method.hook {
 - 如果 Hook 没生效，先确认包名是否已加入 LSPosed 作用域，以及目标应用是否重启。
 - 如果类找不到，优先检查目标应用版本、进程名、ClassLoader 和是否加壳。
 - 如果 SDK fallback 没运行，确认该包是否已经存在 App Hooker；存在 App Hooker 时需要手动 `loadSdk()`。
-- 如果 SDK 被误判，调整 `markerClasses`，不要只依赖过于通用的类名。
+- 如果 SDK 判定有误，请检查 `orderedMarkers` 的排序和特征类的区分度。
 
 ## 提交流程检查清单
 

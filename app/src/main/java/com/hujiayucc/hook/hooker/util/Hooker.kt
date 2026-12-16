@@ -5,9 +5,8 @@ import android.util.Log
 import com.hujiayucc.hook.ModuleMain.Companion.module
 import com.hujiayucc.hook.annotation.Run
 import com.hujiayucc.hook.annotation.RunJiaGu
-import com.hujiayucc.hook.hooker.sdk.GDT
-import com.hujiayucc.hook.hooker.sdk.KW
-import com.hujiayucc.hook.hooker.sdk.Pangle
+import com.hujiayucc.hook.data.SdkHookerConfig
+import com.hujiayucc.hook.hooker.sdk.SdkHookerRegistry
 import io.github.libxposed.api.XposedModuleInterface
 import java.lang.reflect.Constructor
 import java.lang.reflect.Executable
@@ -139,14 +138,16 @@ abstract class Hooker {
     }
 
     fun Class<*>.method(name: String, vararg parameterTypes: Class<*>): Method {
-        if (parameterTypes.isEmpty()) {
-            return HookerReflectionCache.declaredMethods(this).first { it.name == name }
-        }
         return HookerReflectionCache.exactMethod(this, name, parameterTypes.toList())
     }
 
     fun Class<*>.methodOrNull(name: String, vararg parameterTypes: Class<*>): Method? {
         return runCatching { method(name, *parameterTypes) }.getOrNull()
+    }
+
+    /** For obfuscated names without a reliable descriptor, skip ambiguous overloads. */
+    fun Class<*>.uniqueMethodOrNull(name: String): Method? {
+        return runCatching { HookerReflectionCache.uniqueMethod(this, name) }.getOrNull()
     }
 
     fun Class<*>.methodExact(name: String, vararg parameterTypes: Class<*>): Method {
@@ -282,12 +283,12 @@ abstract class Hooker {
         mimo: Boolean = false,
         smartDigiMkt: Boolean = false
     ) {
-        val currentClassLoader = classLoader
-        if (pangle) Pangle.callWithClassLoader(param, currentClassLoader)
-        if (gdt) GDT.callWithClassLoader(param, currentClassLoader)
-        if (kw) KW.callWithClassLoader(param, currentClassLoader)
-        if (mimo) com.hujiayucc.hook.hooker.sdk.Mimo.callWithClassLoader(param, currentClassLoader)
-        if (smartDigiMkt) com.hujiayucc.hook.hooker.sdk.SmartDigiMkt.callWithClassLoader(param, currentClassLoader)
+        val loader = classLoader
+        if (pangle) SdkHookerRegistry.install(SdkHookerConfig.PANGLE, param, loader)
+        if (gdt) SdkHookerRegistry.install(SdkHookerConfig.GDT, param, loader)
+        if (kw) SdkHookerRegistry.install(SdkHookerConfig.KW, param, loader)
+        if (mimo) SdkHookerRegistry.install(SdkHookerConfig.MIMO, param, loader)
+        if (smartDigiMkt) SdkHookerRegistry.install(SdkHookerConfig.SMART_DIGI_MKT, param, loader)
     }
 
     protected fun logI(message: String, throwable: Throwable? = null) {
@@ -315,11 +316,11 @@ abstract class Hooker {
     }
 
     protected fun runMain(function: () -> Unit) {
-        HookerRetryScheduler.post(function)
+        HookerRetryScheduler.post(Loader.guarded(function))
     }
 
     protected fun runMainDelayed(delayMillis: Long, function: () -> Unit) {
-        HookerRetryScheduler.postDelayed(delayMillis, function)
+        HookerRetryScheduler.postDelayed(delayMillis, Loader.guarded(function))
     }
 
     val HookCallback.instance: Any get() = thisObject as Any

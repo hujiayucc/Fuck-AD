@@ -1,7 +1,11 @@
 package com.hujiayucc.hook.application
 
 import android.app.Application
+import android.os.Handler
+import android.os.Looper
 import android.os.LocaleList
+import com.hujiayucc.hook.autoskip.AutoSkipRuleStorage
+import com.hujiayucc.hook.data.Data
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
 import io.github.libxposed.service.XposedService
@@ -35,8 +39,12 @@ class XYApplication: Application(), XposedServiceHelper.OnServiceListener {
 
     override fun onCreate() {
         super.onCreate()
+        com.hujiayucc.hook.ui.dashboard.DashboardSettings.applyTheme(this)
         XposedServiceHelper.registerListener(this)
         handleAppLocales()
+        if (android.app.Application.getProcessName() == packageName) {
+            com.hujiayucc.hook.autoskip.DailySkipWorker.schedule(this)
+        }
     }
 
     private fun handleAppLocales() {
@@ -60,13 +68,24 @@ class XYApplication: Application(), XposedServiceHelper.OnServiceListener {
         fun onServiceStateChanged(service: XposedService?)
     }
 
+    private val main = Handler(Looper.getMainLooper())
+
     override fun onServiceBind(service: XposedService) {
-        mService = service
-        notifyServiceStateChanged(mService)
+        main.post {
+            if (mService !== service) Data.invalidateRemote()
+            mService = service
+            AutoSkipRuleStorage.onPreferencesChanged()
+            notifyServiceStateChanged(service)
+        }
     }
 
     override fun onServiceDied(service: XposedService) {
-        mService = null
-        notifyServiceStateChanged(mService)
+        main.post {
+            if (mService !== service) return@post
+            mService = null
+            Data.invalidateRemote()
+            AutoSkipRuleStorage.onPreferencesChanged()
+            notifyServiceStateChanged(null)
+        }
     }
 }

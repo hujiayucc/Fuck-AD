@@ -1,5 +1,6 @@
 package com.hujiayucc.hook.hooker.util
 
+import androidx.core.content.edit
 import android.content.SharedPreferences
 import java.io.File
 import java.lang.reflect.Method
@@ -55,7 +56,7 @@ object DexKitMethodCache {
         }
         runCatching {
             root.put(key, entry.toJson())
-            prefs.edit().putString(PREF_KEY, root.toString()).apply()
+            prefs.edit { putString(PREF_KEY, root.toString()) }
             synchronized(this) {
                 rawCache = null
                 rootCache = JSONObject()

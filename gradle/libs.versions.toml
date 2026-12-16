@@ -2,9 +2,7 @@
 kotlin = "2.4.0"
 serialization = "1.11.0"
 activity = "1.13.0"
-adsSdkPro = "6.8.2.0"
 agp = "9.2.1"
-applovin = "13.6.3"
 dexkit = "2.0.7"
 core = "1.18.0"
 junit = "4.13.2"
@@ -13,16 +11,14 @@ espressoCore = "3.7.0"
 appcompat = "1.7.1"
 material = "1.13.0"
 okhttp = "5.3.2"
-gdtUnion = "4.640.1510"
-googleMobileAds = "25.4.0"
-levelplay = "9.4.4"
 rxandroid = "3.0.2"
 rxjava = "3.1.12"
 shizuku = "13.1.5"
-unityAds = "4.19.0"
-vungleAds = "7.7.4"
 libxposed = "102.0.0"
 recyclerView = "1.4.0"
+room = "2.7.0"
+work = "2.10.0"
+bouncycastle = "1.86"
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
@@ -30,17 +26,14 @@ kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref 
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 
 [libraries]
+androidx-room-runtime = { module = "androidx.room:room-runtime", version.ref = "room" }
+androidx-room-compiler = { module = "androidx.room:room-compiler", version.ref = "room" }
+androidx-work-runtime = { module = "androidx.work:work-runtime", version.ref = "work" }
+bouncycastle = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "bouncycastle" }
 kotlin-stdlib = { module = "org.jetbrains.kotlin:kotlin-stdlib", version.ref = "kotlin" }
 kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test", version.ref = "kotlin" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
 #noinspection Aligned16KB
-ads-sdk-pro = { module = "com.pangle.cn:ads-sdk-pro", version.ref = "adsSdkPro" }
-applovin-sdk = { module = "com.applovin:applovin-sdk", version.ref = "applovin" }
-gdt-union = { module = "com.qq.e.union:union", version.ref = "gdtUnion" }
-google-mobile-ads = { module = "com.google.android.gms:play-services-ads", version.ref = "googleMobileAds" }
-levelplay = { module = "com.unity3d.ads-mediation:mediation-sdk", version.ref = "levelplay" }
-unity-ads = { module = "com.unity3d.ads:unity-ads", version.ref = "unityAds" }
-vungle-ads = { module = "com.vungle:vungle-ads", version.ref = "vungleAds" }
 androidx-activity = { group = "androidx.activity", name="activity", version.ref = "activity" }
 androidx-core = { group = "androidx.core", name = "core", version.ref = "core" }
 libxposed-api = { group = "io.github.libxposed", name="api", version.ref = "libxposed" }
@@ -51,6 +44,7 @@ rxjava = { group = "io.reactivex.rxjava3", name="rxjava", version.ref = "rxjava"
 shizuku-api = { group = "dev.rikka.shizuku", name = "api", version.ref = "shizuku" }
 shizuku-provider = { group = "dev.rikka.shizuku", name = "provider", version.ref = "shizuku" }
 rxandroid = { group = "io.reactivex.rxjava3", name="rxandroid", version.ref = "rxandroid" }
+json = { module = "org.json:json", version = "20250517" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 androidx-junit = { group = "androidx.test.ext", name = "junit", version.ref = "junitVersion" }
 androidx-espresso-core = { group = "androidx.test.espresso", name = "espresso-core", version.ref = "espressoCore" }

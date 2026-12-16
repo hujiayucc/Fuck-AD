@@ -41,7 +41,14 @@ class AutoSkipRuleMatcher(
     }
 
     private fun findMatchingNode(snapshot: AutoSkipNodeSnapshot, rule: AutoSkipRule): AutoSkipNodeRef? {
-        return snapshot.nodes.firstOrNull { ref -> matches(ref, rule) }
+        val generic = rule.source == AutoSkipRuleSource.BUILTIN &&
+            rule.id in setOf("builtin.later.generic", "builtin.close.top_right")
+        if (generic && !snapshot.hasAdLabel) return null
+        return snapshot.nodes.firstOrNull { ref ->
+            matches(ref, rule) && (!generic || isGenericDismissTarget(
+                ref.text, ref.desc, rule.match, ref.clickable || ref.parent?.clickable == true
+            ))
+        }
     }
 
     private fun matches(ref: AutoSkipNodeRef, rule: AutoSkipRule): Boolean {
@@ -79,6 +86,9 @@ class AutoSkipRuleMatcher(
 
     private inner class AutoSkipNodeSnapshot(root: AccessibilityNodeInfo) {
         val nodes = ArrayList<AutoSkipNodeRef>()
+        val hasAdLabel by lazy(LazyThreadSafetyMode.NONE) {
+            nodes.any { it.visibleToUser && (isAdLabel(it.text) || isAdLabel(it.desc)) }
+        }
 
         init {
             append(root, parent = null)
@@ -124,6 +134,20 @@ class AutoSkipRuleMatcher(
     ) : AutoSkipTapNode {
         override val tapBounds = bounds.toTapBounds()
     }
+}
+
+private val adLabels = setOf("广告", "廣告", "跳过广告", "跳過廣告", "ad", "ads", "advertisement", "skip ad", "sponsored")
+
+internal fun isAdLabel(label: String?): Boolean = label?.trim()?.lowercase() in adLabels
+
+internal fun isGenericDismissTarget(
+    text: String?, desc: String?, match: AutoSkipMatch, clickable: Boolean
+): Boolean {
+    if (!clickable) return false
+    // A label such as "关闭账号" must never match the generic "关闭" action.
+    val label = text?.trim()?.takeIf { it.isNotEmpty() }
+    if (label != null) return match.normalizedText.any { it.equals(label, ignoreCase = true) }
+    return match.normalizedDesc.any { it.equals(desc?.trim(), ignoreCase = true) }
 }
 
 internal interface AutoSkipTapNode {

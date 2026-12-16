@@ -9,22 +9,11 @@
     <string name="search">搜索</string>
     <string name="sdk_search_hint">搜索应用名称或包名</string>
     <string name="app_info_search_hint">搜索组件名称</string>
-
-    <!-- 核心权限 -->
-    <string name="essential_permission_title">需要应用列表权限</string>
-    <string name="essential_permission_message">此功能需要访问应用列表以：\n • 识别已安装应用\n • 显示可用规则\n • 确保功能正常运作\n\n我们承诺仅用于功能实现，不会收集隐私数据</string>
-
     <!-- 权限拒绝提示 -->
     <string name="permission_denied_forever_title">权限被永久拒绝</string>
     <string name="permission_denied_forever_message">Shizuku、root、系统权限申请都未能完成授权。你可以先授权 Shizuku 或 root 后重试，也可以到系统设置中手动开启权限：\n设置 -> 应用 -> 本应用 -> 特殊权限</string>
-
-    <!-- 功能受限提示 -->
-    <string name="function_limited_title">功能受限</string>
-    <string name="function_limited_message">未授予必要权限将导致：\n • 无法显示应用列表\n • 不能配置规则\n • 核心功能不可用</string>
-
     <!-- 通用操作 -->
     <string name="open_settings">打开设置</string>
-    <string name="exit_app">退出应用</string>
     <string name="cancel">取消</string>
 
     <!-- 错误提示 -->
@@ -32,11 +21,6 @@
     <string name="settings_open_failed">无法打开系统设置</string>
 
     <!-- 权限操作 -->
-    <string name="understand_and_grant">理解并授权</string>
-    <string name="root_identity_title">需要 Root 权限</string>
-    <string name="root_identity_message">应用将请求 Root 权限以读取主板序列号并生成设备标识。若未获得 Root 权限或未读取到有效序列号，将使用系统设备 ID。</string>
-    <string name="root_identity_continue">继续并请求 Root</string>
-    <string name="root_identity_fallback">未读取到主板序列号，已使用系统设备 ID</string>
     <string name="description">去他妈的广告</string>
     <string name="open_fuck_ad">打开 Fuck AD</string>
 
@@ -46,12 +30,10 @@
     <string name="menu_click_info">打印点击事件</string>
     <string name="menu_stack_track">打印点击堆栈</string>
     <string name="menu_logout">退出登录</string>
-    <string name="check_version_update">正在检查更新…</string>
     <string name="languages_settings">语言设置</string>
     <string name="system_language">系统语言</string>
     <string name="join_qq_group">加入QQ群</string>
     <string name="close">关闭</string>
-    <string name="tip">提示</string>
     <string name="error_log">错误日志</string>
     <string name="scope_service_unavailable">LSPosed 服务未连接，无法申请作用域。</string>
 
@@ -89,7 +71,6 @@
     <string name="auto_skip_clear_cache">清除缓存</string>
     <string name="auto_skip_hit_logs">命中日志</string>
     <string name="auto_skip_clear_logs">清除日志</string>
-    <string name="auto_skip_no_logs">没有命中日志</string>
     <string name="auto_skip_never_updated">从未更新</string>
     <string name="auto_skip_update_failed">更新失败</string>
     <string name="auto_skip_update_result">规则更新结果</string>
@@ -123,7 +104,6 @@
     <string name="auto_skip_accessibility_status_reconnecting">无障碍服务：系统已启用，但服务未连接</string>
     <string name="auto_skip_notification_channel">自动跳过服务</string>
     <string name="auto_skip_notification_title">自动跳过已激活</string>
-    <string name="auto_skip_notification_text">无障碍服务：已激活</string>
     <string name="auto_skip_auto_enable_accessibility_success">无障碍服务已激活</string>
     <string name="auto_skip_auto_enable_accessibility_waiting">正在等待 Shizuku 授权</string>
     <string name="auto_skip_auto_enable_accessibility_settings_busy">正在等待另一项无障碍设置更新完成</string>
@@ -165,6 +145,7 @@
     <string name="auto_skip_result_source_exists">订阅源已存在</string>
     <string name="auto_skip_result_added">已添加</string>
     <string name="auto_skip_result_source_added">订阅源已添加</string>
+    <string name="auto_skip_result_changed_during_update">下载期间规则已更改，请重新更新订阅。</string>
     <string name="auto_skip_result_source_not_found">订阅源不存在</string>
     <string name="auto_skip_result_source_enabled">订阅源已启用</string>
     <string name="auto_skip_result_source_disabled">订阅源已停用</string>
@@ -189,5 +170,5 @@
     <string name="auto_skip_import_failed">导入失败</string>
     <string name="auto_skip_save_failed">保存失败</string>
     <string name="auto_skip_default_local_rule_name">本地跳过规则</string>
-    <string name="loading">正在加载...</string>
+    <string name="loading">正在加载…</string>
 </resources>

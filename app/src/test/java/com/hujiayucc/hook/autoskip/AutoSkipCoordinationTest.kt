@@ -71,22 +71,18 @@ class AutoSkipCoordinationTest {
 
     @Test
     fun coordinatorSerializesConcurrentGenerationUpdates() {
-        val coordinator = RuleGenerationCoordinator()
+        val store = RuleDataStore({ AutoSkipRuleData() }, {})
         val threadCount = 8
         val updatesPerThread = 100
         val start = CountDownLatch(1)
         val done = CountDownLatch(threadCount)
         val executor = Executors.newFixedThreadPool(threadCount)
-        var generation = 0L
 
         repeat(threadCount) {
             executor.execute {
                 start.await()
                 repeat(updatesPerThread) {
-                    coordinator.edit(
-                        readGeneration = { generation },
-                        write = { generation = it }
-                    )
+                    store.update { data -> data.copy(lastUpdateTime = data.lastUpdateTime + 1) }
                 }
                 done.countDown()
             }
@@ -95,7 +91,8 @@ class AutoSkipCoordinationTest {
         start.countDown()
         try {
             check(done.await(10, TimeUnit.SECONDS)) { "Concurrent generation updates timed out" }
-            assertEquals((threadCount * updatesPerThread).toLong(), generation)
+            assertEquals((threadCount * updatesPerThread).toLong(), store.read().generation)
+            assertEquals(store.read().generation, store.read().lastUpdateTime)
         } finally {
             executor.shutdownNow()
         }

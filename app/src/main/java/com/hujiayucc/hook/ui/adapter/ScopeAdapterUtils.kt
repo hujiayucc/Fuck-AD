@@ -9,95 +9,130 @@ import com.google.android.material.materialswitch.MaterialSwitch
 import com.hujiayucc.hook.R
 import com.hujiayucc.hook.application.XYApplication
 import io.github.libxposed.service.XposedService
+import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers
+import io.reactivex.rxjava3.core.Single
+import io.reactivex.rxjava3.disposables.Disposable
+import io.reactivex.rxjava3.schedulers.Schedulers
+import java.lang.ref.WeakReference
 import java.text.Collator
 import java.util.Locale
 
-object ScopeAdapterUtils {
-    private val mainHandler = Handler(Looper.getMainLooper())
+/** Adapter-owned snapshot. The framework is queried on refresh, never while binding rows. */
+internal class ScopeAdapterUtils(private val listChanged: () -> Unit) {
+    private var service: XposedService? = null
+    private var read: Disposable? = null
+    private var packages: Set<String> = emptySet()
+    private val pending = mutableSetOf<String>()
+    private var ready = false
+    private var closed = false
 
-    fun <T> sortByScope(
-        items: List<T>,
-        scopedPackages: Set<String>? = null,
-        packageNameOf: (T) -> String,
-        appNameOf: (T) -> String
-    ): List<T> {
-        val currentScoped = scopedPackages ?: XYApplication.mService?.let { currentScopeSet(it) }.orEmpty()
-        val appNameCollator = Collator.getInstance(Locale.CHINA)
+    fun refresh() {
+        if (closed) return
+        val current = XYApplication.mService
+        read?.dispose()
+        if (service !== current) {
+            service = current
+            pending.clear()
+            packages = emptySet()
+            ready = false
+            listChanged()
+        }
+        if (current == null) return
+        read = Single.fromCallable { current.scope.filterNotNull().toSet() }
+            .subscribeOn(Schedulers.io())
+            .observeOn(AndroidSchedulers.mainThread())
+            .subscribe({ snapshot ->
+                if (current !== service || closed) return@subscribe
+                packages = snapshot
+                ready = true
+                listChanged()
+            }, {
+                ready = false
+                listChanged()
+            })
+    }
+
+    fun close() {
+        closed = true
+        read?.dispose()
+        pending.clear()
+        service = null
+    }
+
+    fun <T> sortByScope(items: List<T>, packageNameOf: (T) -> String, appNameOf: (T) -> String): List<T> {
+        val collator = Collator.getInstance(Locale.CHINA)
         return items.sortedWith { a, b ->
-            val scopeCompare = compareValues(packageNameOf(a) !in currentScoped, packageNameOf(b) !in currentScoped)
-            if (scopeCompare != 0) scopeCompare else appNameCollator.compare(appNameOf(a), appNameOf(b))
+            val scopeOrder = compareValues(packageNameOf(a) !in packages, packageNameOf(b) !in packages)
+            if (scopeOrder != 0) scopeOrder else collator.compare(appNameOf(a), appNameOf(b))
         }
     }
 
-    fun bindScopeSwitch(
-        context: Context,
-        switchButton: MaterialSwitch,
-        packageName: String,
-        refreshSorted: (Set<String>?) -> Unit
-    ) {
-        val currentService = XYApplication.mService
-        if (currentService == null) {
-            switchButton.setOnClickListener(null)
-            switchButton.visibility = View.VISIBLE
-            switchButton.isEnabled = true
-            switchButton.isChecked = false
-            switchButton.setOnClickListener {
-                switchButton.isChecked = false
+    fun bindScopeSwitch(context: Context, button: MaterialSwitch, packageName: String) {
+        button.visibility = View.VISIBLE
+        button.isEnabled = packageName !in pending
+        button.isChecked = packageName in packages
+        button.setOnClickListener {
+            val requested = button.isChecked
+            button.isChecked = packageName in packages
+            val current = service
+            if (!ready || closed || current == null || current !== XYApplication.mService) {
                 Toast.makeText(context, R.string.scope_service_unavailable, Toast.LENGTH_SHORT).show()
+                refresh()
+                return@setOnClickListener
             }
-            return
-        }
-
-        switchButton.visibility = View.VISIBLE
-        switchButton.isEnabled = true
-        switchButton.setOnClickListener(null)
-        switchButton.isChecked = packageName in currentScopeSet(currentService)
-        switchButton.setOnClickListener {
-            if (switchButton.isChecked) {
-                switchButton.isChecked = false
-                switchButton.isEnabled = false
-                currentService.requestScope(listOf(packageName), object : XposedService.OnScopeEventListener {
-                    override fun onScopeRequestApproved(approved: List<String?>) {
-                        runOnMain(mainHandler) {
-                            val scopedPackages = approvedScopeSet(currentService, approved)
-                            switchButton.isEnabled = true
-                            switchButton.isChecked = packageName in scopedPackages
-                            refreshSorted(scopedPackages)
-                        }
-                    }
-
-                    override fun onScopeRequestFailed(message: String) {
-                        runOnMain(mainHandler) {
-                            val scopedPackages = currentScopeSet(currentService)
-                            switchButton.isEnabled = true
-                            switchButton.isChecked = packageName in scopedPackages
-                            refreshSorted(scopedPackages)
-                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                })
-            } else {
-                currentService.removeScope(listOf(packageName))
-                refreshSorted(predictedScopeWithout(currentService, packageName))
+            if (!pending.add(packageName)) return@setOnClickListener
+            button.isEnabled = false
+            val response = ScopeResponse(this, context.applicationContext, current, packageName)
+            try {
+                if (requested) {
+                    current.requestScope(listOf(packageName), response)
+                } else {
+                    current.removeScope(listOf(packageName))
+                    response.removed()
+                }
+            } catch (_: Exception) {
+                response.onScopeRequestFailed(context.getString(R.string.scope_service_unavailable))
             }
         }
     }
 
-    fun runOnMain(handler: Handler, action: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) action() else handler.post(action)
+    private fun complete(current: XposedService, pkg: String, change: (Set<String>) -> Set<String>): Boolean {
+        if (closed || service !== current || current !== XYApplication.mService || !pending.remove(pkg)) return false
+        // An older read must not overwrite a newer callback.
+        read?.dispose()
+        packages = change(packages)
+        listChanged()
+        return true
     }
 
-    private fun currentScopeSet(service: XposedService): MutableSet<String> {
-        return service.scope.filterNotNull().toMutableSet()
-    }
+    /** No references to a recycled switch or to its Activity outlive a pending request. */
+    private class ScopeResponse(
+        owner: ScopeAdapterUtils,
+        private val app: Context,
+        private val service: XposedService,
+        private val pkg: String
+    ) : XposedService.OnScopeEventListener {
+        private val owner = WeakReference(owner)
 
-    private fun predictedScopeWithout(service: XposedService, packageName: String): Set<String> {
-        return currentScopeSet(service).apply { remove(packageName) }
-    }
+        fun removed() {
+            owner.get()?.complete(service, pkg) { it - pkg }
+        }
 
-    private fun approvedScopeSet(service: XposedService, approved: List<String?>): Set<String> {
-        val scoped = currentScopeSet(service)
-        scoped.addAll(approved.filterNotNull())
-        return scoped
+        override fun onScopeRequestApproved(approved: List<String?>) {
+            val additions = approved.filterNotNull().toSet()
+            main.post { owner.get()?.complete(service, pkg) { it + additions } }
+        }
+
+        override fun onScopeRequestFailed(message: String) {
+            main.post {
+                if (owner.get()?.complete(service, pkg) { it } == true) {
+                    Toast.makeText(app, message, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
+        companion object {
+            private val main = Handler(Looper.getMainLooper())
+        }
     }
 }

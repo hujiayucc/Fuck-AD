@@ -28,11 +28,11 @@ object QiCat : Hooker() {
             ?.hook { replaceTo(null) }
 
         "com.qimao.qmuser.view.bonus.LoginGuidePopupTask".toClassOrNull()
-            ?.methodOrNull("addPopup")
+            ?.uniqueMethodOrNull("addPopup")
             ?.hook { replaceUnit { } }
 
         "com.qimao.qmuser.view.VipStatusView".toClassOrNull()
-            ?.methodOrNull("init")
+            ?.uniqueMethodOrNull("init")
             ?.hook {
                 after {
                     instance<View>().visibility = View.GONE

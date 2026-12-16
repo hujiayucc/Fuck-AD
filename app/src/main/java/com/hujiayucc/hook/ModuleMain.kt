@@ -3,7 +3,8 @@ package com.hujiayucc.hook
 import android.content.SharedPreferences
 import android.util.Log
 import com.hujiayucc.hook.data.FallbackSharedPreferences
-import com.hujiayucc.hook.data.SdkHookerConfig
+import com.hujiayucc.hook.author.JwtUtils
+import com.hujiayucc.hook.hooker.sdk.SdkHookerRegistry
 import com.hujiayucc.hook.hooker.app.HookerRegistry
 import com.hujiayucc.hook.hooker.sdk.SdkHookerResolver
 import com.hujiayucc.hook.hooker.util.ClickInfo
@@ -15,8 +16,6 @@ class ModuleMain : XposedModule() {
     companion object {
         private const val TAG = "ModuleMain"
         private const val PREFS_NAME = "config"
-
-        private val BUILTIN_HOOKERS = listOf(Loader)
 
         @Volatile
         private var dexKitLoadResult: Boolean? = null
@@ -47,6 +46,7 @@ class ModuleMain : XposedModule() {
             }
         }
         prefs = remotePreferences.getOrDefault(FallbackSharedPreferences)
+        Loader.bind(prefs)
         log(
             Log.INFO,
             TAG,
@@ -58,21 +58,25 @@ class ModuleMain : XposedModule() {
 
     override fun onPackageReady(param: XposedModuleInterface.PackageReadyParam) {
         try {
+            if (prefs === FallbackSharedPreferences) {
+                prefs = runCatching { getRemotePreferences(PREFS_NAME) }.getOrDefault(FallbackSharedPreferences)
+                Loader.bind(prefs)
+            }
+            val status = Loader.status()
+            if (status != JwtUtils.Status.AUTHORIZED) {
+                logIfDebug("Skip hooks: ${param.packageName}, authorization=$status")
+                return
+            }
             val appHookers = HookerRegistry.create(param.packageName)
             logIfDebug(
                 "Package ready: package=${param.packageName}, appHookers=" +
                     appHookers.joinToString { it.javaClass.simpleName }.ifEmpty { "none" }
             )
-            val hookers = BUILTIN_HOOKERS + listOfNotNull(ClickInfo.takeIf { it.isEnabled() }) + appHookers
+            val hookers = listOfNotNull(ClickInfo.takeIf { it.isEnabled() }) + appHookers
             hookers.forEach { it.call(param) }
             if (appHookers.isEmpty()) {
                 resolveSdkHookerTargets(param.packageName, param.classLoader).forEach { match ->
-                    val target = match.target
-                    if (SdkHookerConfig.isEnabled(prefs, param.packageName, target.id)) {
-                        target.hooker.call(param)
-                    } else {
-                        logIfDebug("Skip SDK hooker disabled: ${param.packageName} -> ${target.name}")
-                    }
+                    SdkHookerRegistry.install(match.target, param)
                 }
             }
         } catch (error: LinkageError) {

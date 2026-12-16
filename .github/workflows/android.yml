@@ -1,0 +1,29 @@
+name: Android checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  debug:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Initialize Android dependencies
+        run: git submodule update --init --depth 1 author gkd
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-37.0" "build-tools;36.0.0"
+      - name: Test and verify module metadata in the APK
+        run: ./gradlew -PhostTests :app:testDebugUnitTest :author:testDebugUnitTest :app:verifyDebugXposedApk :app:assembleDebugAndroidTest :app:lintDebug :author:lintDebug
+      - name: Verify unsigned release APK
+        run: ./gradlew :app:assembleUnsignedRelease

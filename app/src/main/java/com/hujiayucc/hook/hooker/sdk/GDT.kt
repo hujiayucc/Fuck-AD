@@ -40,7 +40,7 @@ object GDT : Hooker() {
 
     private fun hookLegacyPluginGuard() {
         $$"com.qq.e.comm.managers.plugin.PM$a".toClassOrNull()
-            ?.methodOrNull("a")
+            ?.uniqueMethodOrNull("a")
             ?.traceMethod()
     }
 

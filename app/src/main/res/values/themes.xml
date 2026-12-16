@@ -18,4 +18,9 @@
     </style>
 
     <style name="Theme.XYHook" parent="Base.Theme.XYHook"/>
+
+    <style name="Theme.XYHook.TaskRoot" parent="Theme.XYHook">
+        <item name="android:windowIsTranslucent">false</item>
+        <item name="android:windowBackground">?attr/colorSurface</item>
+    </style>
 </resources>

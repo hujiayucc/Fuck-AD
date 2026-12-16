@@ -405,6 +405,11 @@ class AutoSkipAccessibilityService : AccessibilityService() {
                 .setContentTitle(notificationTitle(appContext, packageName))
                 .setContentText(appContext.getString(R.string.auto_skip_accessibility_status_on))
                 .setContentIntent(pendingIntent)
+                .addAction(0, if (SkipPolicy.paused(appContext)) appContext.getString(R.string.dashboard_resume)
+                    else appContext.getString(R.string.skip_extra_pause_fifteen_action), SkipPauseReceiver.action(appContext))
+                .addAction(0, appContext.getString(R.string.auto_skip_hit_logs),
+                    PendingIntent.getActivity(appContext, 309, FeatureHub.intent(appContext, "logs"),
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setTimeoutAfter(NOTIFICATION_STALE_TIMEOUT_MS)

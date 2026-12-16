@@ -1,0 +1,6 @@
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@+id/dashboard_tab_home" android:icon="@drawable/dashboard_ic_home" android:title="@string/dashboard_home" />
+    <item android:id="@+id/dashboard_tab_apps" android:icon="@drawable/dashboard_ic_apps" android:title="@string/dashboard_apps" />
+    <item android:id="@+id/dashboard_tab_rules" android:icon="@drawable/dashboard_ic_rules" android:title="@string/dashboard_rules" />
+    <item android:id="@+id/dashboard_tab_profile" android:icon="@drawable/dashboard_ic_profile" android:title="@string/dashboard_profile" />
+</menu>

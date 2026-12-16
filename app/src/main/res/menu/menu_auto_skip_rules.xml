@@ -12,8 +12,9 @@
     <item
             android:id="@+id/menu_update_rules"
             android:title="@string/auto_skip_update_rules"
-            app:showAsAction="always" />
+            app:showAsAction="ifRoom" />
 
+    <item android:id="@+id/menu_subscription_center" android:title="@string/skip_control_center" />
     <item
             android:id="@+id/menu_open_accessibility"
             android:title="@string/auto_skip_open_accessibility_settings" />

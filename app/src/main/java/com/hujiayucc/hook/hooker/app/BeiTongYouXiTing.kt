@@ -31,7 +31,7 @@ object BeiTongYouXiTing : Hooker() {
         // 步骤2: Hook SplashActivity.onCreate，修改 splash_img_path 值
         "com.zuoyou.center.ui.activity.SplashActivity"
             .toClassOrNull()
-            ?.method("onCreate")
+            ?.method("onCreate", android.os.Bundle::class.java)
             ?.hook {
                 before {
                     appContext

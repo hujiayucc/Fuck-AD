@@ -6,7 +6,8 @@
     <item
             android:id="@+id/menu_hide_from_recents"
             android:title="@string/menu_hide_from_recents"
-            android:checkable="true" />
+            android:checkable="true"
+            android:checked="false" />
     <item
             android:id="@+id/menu_logout"
             android:title="@string/menu_logout" />

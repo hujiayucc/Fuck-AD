@@ -29,8 +29,6 @@ dependencyResolutionManagement {
         maven("https://maven.aliyun.com/repository/public")
         // Xposed API
         maven("https://api.xposed.info/")
-        // 穿山甲广告
-        maven("https://artifact.bytedance.com/repository/pangle")
         google()
         mavenCentral()
     }
