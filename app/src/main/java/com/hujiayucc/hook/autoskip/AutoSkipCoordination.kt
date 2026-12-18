@@ -15,6 +15,13 @@ internal class LatestPendingGate<T> {
         }
     }
 
+    /** A speculative launch scan must never replace a queued accessibility event. */
+    fun offerIfIdle(value: T): T? = synchronized(lock) {
+        if (active) return@synchronized null
+        active = true
+        value
+    }
+
     fun complete(): T? = synchronized(lock) {
         pending.also { next ->
             pending = null

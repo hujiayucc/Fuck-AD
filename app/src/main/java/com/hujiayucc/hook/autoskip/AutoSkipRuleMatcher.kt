@@ -12,13 +12,34 @@ class AutoSkipRuleMatcher(
     private val gkdMatcher = GkdOfficialSelectorMatcher(screenWidth, screenHeight, legacyGkdMatcher)
     private val tapPointResolver = AutoSkipTapPointResolver(screenWidth, screenHeight)
 
+    /** Apply the same constraints on discovery, after the delay, and before every attempt. */
+    internal fun findWindowMatch(
+        window: AutoSkipWindow,
+        root: AccessibilityNodeInfo,
+        rules: List<AutoSkipRule>
+    ): AutoSkipMatchResult? {
+        val match = findMatch(root, rules) ?: return null
+        if (!isKaraokeSplash(window.packageName, window.activity)) return match
+        val node = match.node
+        val box = node.boundsInScreen()
+        // The label inside the skip pill is not clickable. Use its own bounds, never the ad card.
+        return match.takeIf {
+            match.rule.isBuiltinSkip && node.isVisibleToUser && node.isEnabled &&
+                node.packageName?.toString() == window.packageName && node.windowId == window.id &&
+                box.width() <= screenWidth * 0.4f && box.height() <= screenHeight * 0.15f &&
+                box.centerX() > screenWidth * 0.55f && box.centerY() < screenHeight * 0.3f
+        }
+    }
+
     fun findMatch(root: AccessibilityNodeInfo, rules: List<AutoSkipRule>): AutoSkipMatchResult? {
         val selectorSnapshot = gkdMatcher.snapshot(root)
         var nodeSnapshot: AutoSkipNodeSnapshot? = null
         rules.forEach { rule ->
-            findGkdMatchingNode(selectorSnapshot, rule)?.let { selectorMatch ->
+            findGkdMatchingNode(root, selectorSnapshot, rule)?.let { selectorMatch ->
                 if (selectorMatch.node != null) {
-                    val points = tapPointResolver.resolve(AccessibilityTapNode(selectorMatch.node), rule.action.toTapRequest())
+                    // A splash button can sit inside a larger clickable ad. Do not probe the card.
+                    val target = AccessibilityTapNode(selectorMatch.node, targetOnly = rule.isBuiltinSkip)
+                    val points = tapPointResolver.resolve(target, rule.action.toTapRequest())
                         .map { point -> Point(point.x, point.y) }
                     if (points.isNotEmpty()) return AutoSkipMatchResult(rule, selectorMatch.node, points)
                 }
@@ -34,10 +55,46 @@ class AutoSkipRuleMatcher(
         return null
     }
 
-    private fun findGkdMatchingNode(snapshot: GkdSelectorSnapshot, rule: AutoSkipRule): GkdSelectorMatch? {
+    /** Verification checks the target itself, without resolving another tap point. */
+    fun targetVisible(root: AccessibilityNodeInfo, rule: AutoSkipRule): Boolean? {
+        if (!root.isVisibleToUser || root.childCount == 0) return null
+        val selectors = gkdMatcher.snapshot(root)
+        val match = findGkdMatchingNode(root, selectors, rule)
+        if (match?.node != null) return true
+        if (selectors.incomplete) return null
+        if (match?.attempted == true) return false
+        val snapshot = AutoSkipNodeSnapshot(root)
+        if (findMatchingNode(snapshot, rule) != null) return true
+        return false.takeUnless { snapshot.incomplete }
+    }
+
+    private fun findGkdMatchingNode(
+        root: AccessibilityNodeInfo,
+        snapshot: GkdSelectorSnapshot,
+        rule: AutoSkipRule
+    ): GkdSelectorMatch? {
         if (rule.match.gkdSelectors.isEmpty() && rule.match.excludeGkdSelectors.isEmpty()) return null
         if (gkdMatcher.hasAny(snapshot, rule.match.excludeGkdSelectors)) return GkdSelectorMatch(null, attempted = true)
-        return gkdMatcher.findFirst(snapshot, rule.match.gkdSelectors, rule.match.visible, rule.match.region)
+        val result = gkdMatcher.findFirst(snapshot, rule.match.gkdSelectors, rule.match.visible, rule.match.region)
+        if (!rule.isBuiltinSkip || root.packageName?.toString() != XIAOMI_MARKET) return result
+        if (result.node != null) {
+            // Market also uses the exact word "跳过" for setup and update choices.
+            val id = result.node.viewIdResourceName?.substringAfterLast('/')
+            return if (id in MARKET_SETUP_IDS) GkdSelectorMatch(null, attempted = true) else result
+        }
+
+        // MiMo draws the label inside a custom view. Other "skip" ids can belong to install/setup screens.
+        val countdown = gkdMatcher.findFirst(snapshot, MARKET_SPLASH_SELECTORS, visible = true, region = null)
+        val node = countdown.node ?: return result
+        val bounds = node.boundsInScreen()
+        val text = node.text?.toString()?.trim().orEmpty()
+        val description = node.contentDescription?.toString()?.trim().orEmpty()
+        return if (node.packageName?.toString() == XIAOMI_MARKET && node.isEnabled && node.isClickable &&
+            (text.isEmpty() || MARKET_COUNTDOWN.matches(text)) &&
+            (description.isEmpty() || MARKET_COUNTDOWN.matches(description)) &&
+            node.windowId == root.windowId && bounds.width() <= screenWidth * 0.4f &&
+            bounds.height() <= screenHeight * 0.15f
+        ) countdown else result
     }
 
     private fun findMatchingNode(snapshot: AutoSkipNodeSnapshot, rule: AutoSkipRule): AutoSkipNodeRef? {
@@ -85,6 +142,8 @@ class AutoSkipRuleMatcher(
     }
 
     private inner class AutoSkipNodeSnapshot(root: AccessibilityNodeInfo) {
+        var incomplete = false
+            private set
         val nodes = ArrayList<AutoSkipNodeRef>()
         val hasAdLabel by lazy(LazyThreadSafetyMode.NONE) {
             nodes.any { it.visibleToUser && (isAdLabel(it.text) || isAdLabel(it.desc)) }
@@ -107,10 +166,16 @@ class AutoSkipRuleMatcher(
                 clickable = node.isClickable
             )
             nodes.add(ref)
-            if (nodes.size >= MAX_NODE_SNAPSHOT_NODES) return ref
             for (childIndex in 0 until node.childCount) {
-                if (nodes.size >= MAX_NODE_SNAPSHOT_NODES) break
-                val child = node.getChild(childIndex) ?: continue
+                if (nodes.size >= MAX_NODE_SNAPSHOT_NODES) {
+                    incomplete = true
+                    break
+                }
+                val child = node.getChild(childIndex)
+                if (child == null) {
+                    incomplete = true
+                    continue
+                }
                 append(child, ref)
             }
             return ref
@@ -135,6 +200,18 @@ class AutoSkipRuleMatcher(
         override val tapBounds = bounds.toTapBounds()
     }
 }
+
+private val MARKET_SETUP_IDS = setOf("provision_install_or_skip", "provision_skip", "query_skip", "skip_query", "btn_ota_recommend_skip")
+private val MARKET_COUNTDOWN = Regex("""[0-9０-９]{1,2}\s*[sS秒]?""")
+private const val MARKET_SPLASH_ID = "com.xiaomi.market:id/mimo_splash_skip_count_down"
+private val MARKET_SPLASH_SELECTORS = listOf("""*[id="$MARKET_SPLASH_ID"]""")
+
+/** Avoid a full tree walk on ordinary pages when a launch timer fires without a content event. */
+internal fun hasLaunchCandidate(window: AutoSkipWindow, root: AccessibilityNodeInfo): Boolean =
+    window.isLaunchPage ||
+        (window.packageName == XIAOMI_MARKET && root.findAccessibilityNodeInfosByViewId(MARKET_SPLASH_ID).isNotEmpty()) ||
+        root.findAccessibilityNodeInfosByText("跳").isNotEmpty() ||
+        root.findAccessibilityNodeInfosByText("skip").isNotEmpty()
 
 private val adLabels = setOf("广告", "廣告", "跳过广告", "跳過廣告", "ad", "ads", "advertisement", "skip ad", "sponsored")
 
@@ -243,9 +320,12 @@ internal class AutoSkipTapPointResolver(
     }
 }
 
-private class AccessibilityTapNode(private val node: AccessibilityNodeInfo) : AutoSkipTapNode {
+private class AccessibilityTapNode(
+    private val node: AccessibilityNodeInfo,
+    private val targetOnly: Boolean = false
+) : AutoSkipTapNode {
     override val parent: AutoSkipTapNode?
-        get() = node.parent?.let(::AccessibilityTapNode)
+        get() = if (targetOnly) null else node.parent?.let { AccessibilityTapNode(it) }
     override val tapBounds: AutoSkipTapBounds
         get() = node.boundsInScreen().toTapBounds()
     override val clickable: Boolean

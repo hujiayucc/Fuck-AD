@@ -1,5 +1,7 @@
 package com.hujiayucc.hook.autoskip
 
+import com.hujiayucc.hook.author.access.DeviceAccess
+
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.pm.PackageManager
@@ -37,21 +39,21 @@ class AutoSkipClickExecutor(private val service: AccessibilityService) {
     }
 
     private fun executeAttempts(context: AttemptContext, startIndex: Int): AutoSkipExecutionResult {
-        val deferVerification = context.asynchronousVerifier != null && context.verifier != null
+        val deferVerification = context.asynchronousVerifier != null
         // A deferred retry must not retain a node from a previous window snapshot.
         var currentNode: AccessibilityNodeInfo? = null
         val outcome = runAutoSkipAttemptFlow(
             attempts = context.attempts,
             startIndex = startIndex,
             isEnabled = { attempt ->
-                isExecutorEnabled(attempt.type, context.runtimeConfig) &&
+                DeviceAccess.allowed && isExecutorEnabled(attempt.type, context.runtimeConfig) &&
                     hasAttemptBudget(attempt.type, context.deadlineAt)
             },
             shouldContinue = { attempt ->
                 currentNode = context.nodeForAttempt(attempt.point)
                 currentNode != null
             },
-            execute = { attempt -> runAttempt(attempt.type, checkNotNull(currentNode), attempt.point) },
+            execute = { attempt -> runAttempt(attempt, checkNotNull(currentNode)) },
             verifier = context.verifier,
             deferVerification = deferVerification
         )
@@ -59,9 +61,8 @@ class AutoSkipClickExecutor(private val service: AccessibilityService) {
             val acceptedResult = AutoSkipExecutionResult(true, attempt.type.name, attempt.point, "ok")
             if (deferVerification) {
                 val scheduledResult = acceptedResult.copy(message = VERIFICATION_SCHEDULED_MESSAGE)
-                context.asynchronousVerifier!!.verify(
+                context.asynchronousVerifier.verify(
                     scheduledResult,
-                    context.verifier!!,
                     retry = outcome.retryStartIndex?.let { retryIndex ->
                         { executeAttempts(context, startIndex = retryIndex) }
                     }
@@ -84,20 +85,20 @@ class AutoSkipClickExecutor(private val service: AccessibilityService) {
         runtimeConfig: AutoSkipRuntimeConfig
     ): List<ClickAttempt> {
         return prioritizedExecutors(rule.action.fallbackExecutors, runtimeConfig).flatMap { type ->
-            pointsForExecutor(type, points).map { point -> ClickAttempt(type, point) }
+            pointsForExecutor(type, points).map { point -> ClickAttempt(type, point, targetOnly = rule.isBuiltinSkip) }
         }
     }
 
-    private fun runAttempt(
-        type: AutoSkipClickExecutorType,
-        node: AccessibilityNodeInfo,
-        point: Point
-    ): Boolean {
-        return when (type) {
-            AutoSkipClickExecutorType.ACCESSIBILITY_GESTURE -> dispatchGesture(point)
-            AutoSkipClickExecutorType.SHIZUKU_INPUT -> runShizukuTap(point)
-            AutoSkipClickExecutorType.ROOT_INPUT -> runRootTap(point)
-            AutoSkipClickExecutorType.ACCESSIBILITY_ACTION -> runAccessibilityAction(node)
+    private fun runAttempt(attempt: ClickAttempt, node: AccessibilityNodeInfo): Boolean {
+        if (!DeviceAccess.allowed) return false
+        return when (attempt.type) {
+            AutoSkipClickExecutorType.ACCESSIBILITY_GESTURE -> dispatchGesture(attempt.point)
+            AutoSkipClickExecutorType.SHIZUKU_INPUT -> runShizukuTap(attempt.point)
+            AutoSkipClickExecutorType.ROOT_INPUT -> runRootTap(attempt.point)
+            AutoSkipClickExecutorType.ACCESSIBILITY_ACTION -> {
+                if (attempt.targetOnly) node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                else runAccessibilityAction(node)
+            }
         }
     }
 
@@ -165,11 +166,11 @@ class AutoSkipClickExecutor(private val service: AccessibilityService) {
         var candidate: AccessibilityNodeInfo? = node
         var depth = 0
         while (candidate != null && depth < 4) {
-            if (candidate.isClickable && candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            if (candidate.isClickable && DeviceAccess.allowed && candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
             candidate = candidate.parent
             depth += 1
         }
-        return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        return DeviceAccess.allowed && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
     }
 
     private fun runShizukuTap(point: Point): Boolean {
@@ -255,7 +256,6 @@ data class AutoSkipClickVerification(
 fun interface AutoSkipAsyncVerifier {
     fun verify(
         result: AutoSkipExecutionResult,
-        verifier: () -> AutoSkipClickVerification,
         retry: (() -> AutoSkipExecutionResult?)?
     )
 }
@@ -289,7 +289,8 @@ private data class AttemptContext(
 
 private data class ClickAttempt(
     val type: AutoSkipClickExecutorType,
-    val point: Point
+    val point: Point,
+    val targetOnly: Boolean
 )
 
 data class AutoSkipExecutionResult(

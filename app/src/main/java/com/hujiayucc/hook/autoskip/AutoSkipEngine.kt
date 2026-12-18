@@ -1,11 +1,16 @@
 package com.hujiayucc.hook.autoskip
 
+import com.hujiayucc.hook.author.access.DeviceAccess
+
 import android.accessibilityservice.AccessibilityService
+import android.app.KeyguardManager
 import com.hujiayucc.hook.R
 import android.graphics.Point
+import android.os.PowerManager
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -15,6 +20,8 @@ class AutoSkipEngine(
     private val errorReporter: (String, Throwable) -> Unit = { _, _ -> }
 ) {
     private val appContext = service.applicationContext
+    private val power = appContext.getSystemService(PowerManager::class.java)
+    private val keyguard = appContext.getSystemService(KeyguardManager::class.java)
     private val repository = AutoSkipRuleRepository(appContext)
     private val clickExecutor = AutoSkipClickExecutor(service)
     private val executor = ScheduledThreadPoolExecutor(1) { task ->
@@ -23,6 +30,7 @@ class AutoSkipEngine(
     private val windows = AutoSkipWindowTracker()
     // These fields are accessed only by the serial evaluation executor.
     private var delayedClick: DelayedClick? = null
+    private var launchCheck: ScheduledFuture<*>? = null
     private var matcherCache: MatcherCache? = null
     private val evaluationGate = LatestPendingGate<PendingEvaluation>()
     private val lastRuleClickAt = HashMap<String, Long>()
@@ -31,18 +39,19 @@ class AutoSkipEngine(
     private var runtimeConfig = AutoSkipRuntimeConfig.disabled()
     private var lastEventKey = ""
     private var lastEventAt = 0L
+    private val launchTrigger = AutoSkipLaunchTrigger()
 
     private val resetExecution: () -> Unit = {
         evaluationGate.clearPending()
         runCatching {
             executor.execute {
+                cancelLaunchCheck()
                 if (delayedClick?.future?.cancel(false) == true) {
                     delayedClick = null
                     finishEvaluation()
                 }
             }
-        }
-        Unit
+        }.onFailure { if (!executor.isShutdown) errorReporter("invalidate", it) }
     }
 
     init {
@@ -59,29 +68,73 @@ class AutoSkipEngine(
         )
     }
 
-    fun onAccessibilityEvent(event: AccessibilityEvent) {
-        if (executor.isShutdown || !isSupportedEvent(event.eventType)) return
+    fun onAccessibilityEvent(event: AccessibilityEvent, activePackage: String = "", activeWindowId: Int = -1) {
+        if (!DeviceAccess.allowed || executor.isShutdown || !isSupportedEvent(event.eventType)) return
         val previous = windows.current
         val window = windows.observe(
             event.packageName?.toString().orEmpty(),
             event.windowId,
             event.className?.toString().orEmpty(),
             stateChanged = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
-            windowsChanged = event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
+            windowsChanged = event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED,
+            activePackage = activePackage,
+            activeWindowId = if (event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED) -1 else activeWindowId,
+            eventTime = event.eventTime,
+            windowRemoved = event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
+                event.windowChanges and AccessibilityEvent.WINDOWS_CHANGE_REMOVED != 0
         )
         if (previous !== windows.current) {
             lastEventKey = ""
             evaluationGate.clearPending()
             if (previous != null) cancelDelay(previous)
         }
-        val config = runtimeConfig
-        if (window == null || !config.shouldProcess(window.packageName)) return
+        if (window == null) return
         val now = SystemClock.uptimeMillis()
+        if (launchTrigger.shouldStart(window)) {
+            val scan = AutoSkipLaunchScan(window, SkipPolicy.revision, now)
+            runCatching {
+                executor.execute {
+                    cancelLaunchCheck()
+                    scheduleLaunchCheck(scan)
+                }
+            }.onFailure { if (!executor.isShutdown) errorReporter("launch", it) }
+        }
+        val config = runtimeConfig
+        if (!config.shouldProcess(window.packageName)) return
         val eventKey = event.eventType.toString()
         if (eventKey == lastEventKey && now - lastEventAt < MIN_EVENT_INTERVAL_MS) return
         lastEventKey = eventKey
         lastEventAt = now
         evaluationGate.offer(PendingEvaluation(window, config))?.let(::submitEvaluation)
+    }
+
+    private fun screenReady() = power?.isInteractive == true && keyguard?.isKeyguardLocked == false
+
+    private fun cancelLaunchCheck() {
+        launchCheck?.cancel(false)
+        launchCheck = null
+    }
+
+    private fun scheduleLaunchCheck(scan: AutoSkipLaunchScan) {
+        if (executor.isShutdown || !runtimeConfig.shouldProcess(scan.firstPage.packageName)) return
+        val delay = scan.nextDelay(SystemClock.uptimeMillis()) ?: return
+        launchCheck = executor.schedule({
+            launchCheck = null
+            runCatching {
+                val page = windows.current
+                val config = runtimeConfig
+                if (!scan.isCurrent(page, SkipPolicy.revision, SystemClock.uptimeMillis()) || !screenReady() ||
+                    !config.shouldProcess(scan.firstPage.packageName) ||
+                    !SkipPolicy.allowApp(appContext, scan.firstPage.packageName)
+                ) return@schedule
+                if (page != null) {
+                    if (repository.isProtected(page.packageName, page.activity)) return@schedule
+                    evaluationGate.offerIfIdle(PendingEvaluation(page, config, scan.revision, scan))
+                        ?.let(::submitEvaluation)
+                }
+                scheduleLaunchCheck(scan)
+            }.onFailure { if (!executor.isShutdown) errorReporter("launch_check", it) }
+        }, delay, TimeUnit.MILLISECONDS)
     }
 
     private fun cancelDelay(previous: AutoSkipWindow) {
@@ -120,7 +173,7 @@ class AutoSkipEngine(
                 var deferred = false
                 try {
                     if (evaluation.revision == SkipPolicy.revision) {
-                        deferred = evaluateNow(evaluation.window, evaluation.runtimeConfig, evaluation.revision)
+                        deferred = evaluateNow(evaluation)
                     }
                 } catch (error: Throwable) {
                     errorReporter("evaluate", error)
@@ -157,13 +210,27 @@ class AutoSkipEngine(
     }
 
     /** Returns true when the delayed task owns completion of the evaluation gate. */
-    private fun evaluateNow(window: AutoSkipWindow, config: AutoSkipRuntimeConfig, revision: Long): Boolean {
-        if (!SkipPolicy.allowApp(appContext, window.packageName)) return false
+    private fun evaluateNow(evaluation: PendingEvaluation): Boolean {
+        val (window, config, revision, launch) = evaluation
+        if (!DeviceAccess.allowed || !config.shouldProcess(window.packageName) ||
+            !SkipPolicy.allowApp(appContext, window.packageName) || windows.current !== window ||
+            repository.isProtected(window.packageName, window.activity)
+        ) return false
+        if (launch != null && !launch.isCurrent(window, SkipPolicy.revision, SystemClock.uptimeMillis())) return false
+        val available = repository.executableRules(window.packageName, window.activity, config.ruleDataGeneration)
+        val rules = if (launch == null) available else available.filter { it.isBuiltinSkip }
+        if (launch != null && rules.isEmpty()) {
+            cancelLaunchCheck()
+            return false
+        }
         val root = activeRoot(window) ?: return false
-        if (!config.shouldProcess(window.packageName)) return false
-        val rules = repository.executableRules(window.packageName, window.activity, config.ruleDataGeneration)
         val matcher = matcherFor(config.ruleDataGeneration)
-        val match = if (rules.isEmpty()) null else matcher.findMatch(root, rules)
+        if (launch != null) {
+            if (!hasLaunchCandidate(window, root)) return false
+            // A silent layout update can leave the service with a cached launch tree.
+            if (!root.refresh() || !windows.matches(window, root.packageName, root.windowId)) return false
+        }
+        val match = if (rules.isEmpty()) null else matcher.findWindowMatch(window, root, rules)
         if (SkipPolicy.dry(appContext)) {
             if (revision == SkipPolicy.revision && !repository.isProtected(window.packageName, window.activity)) {
                 SkipPolicy.latestPreview = buildString {
@@ -212,12 +279,13 @@ class AutoSkipEngine(
         rule: AutoSkipRule,
         config: AutoSkipRuntimeConfig
     ): AutoSkipMatchResult? {
+        if (!DeviceAccess.allowed || (rule.isBuiltinSkip && !screenReady())) return null
         val root = activeRoot(window) ?: return null
         val latest = refreshRuntimeConfig("click_config") ?: return null
         if (latest != config || matcherFor(latest.ruleDataGeneration) !== matcher) return null
         val rules = repository.executableRules(window.packageName, window.activity, latest.ruleDataGeneration)
         if (!isRuleExecutionCurrent(config.ruleDataGeneration, latest, window.packageName, rule, rules)) return null
-        return matcher.findMatch(root, listOf(rule))?.takeIf {
+        return matcher.findWindowMatch(window, root, listOf(rule))?.takeIf {
             !executor.isShutdown && it.node.windowId == window.id && windows.current === window
         }
     }
@@ -235,12 +303,11 @@ class AutoSkipEngine(
             rule,
             points,
             config,
-            verifier = { verifyClickResult(matcher, rule, window) },
-            asynchronousVerifier = AutoSkipAsyncVerifier { clickResult, verifier, retry ->
+            asynchronousVerifier = AutoSkipAsyncVerifier { clickResult, retry ->
                 scheduleVerifyResult(
                     VerificationContext(window.packageName, window.activity, rule, clickResult),
-                    verifier,
-                    retry
+                    verifier = postClickVerifier(window, matcher, rule, config, revision),
+                    retry = retry
                 )
             },
             nodeForAttempt = { point ->
@@ -249,6 +316,7 @@ class AutoSkipEngine(
             }
         )
         if (result.success) {
+            cancelLaunchCheck()
             markClickCooldown(window.packageName, rule)
         } else {
             recordClickResult(window.packageName, window.activity, rule, result)
@@ -264,8 +332,9 @@ class AutoSkipEngine(
 
     private fun scheduleVerifyResult(
         context: VerificationContext,
-        verifier: () -> AutoSkipClickVerification,
-        retry: (() -> AutoSkipExecutionResult?)?
+        verifier: () -> AutoSkipClickVerification?,
+        retry: (() -> AutoSkipExecutionResult?)?,
+        delayMs: Long = VERIFY_DELAY_MS
     ) {
         runCatching {
             executor.schedule(
@@ -273,7 +342,7 @@ class AutoSkipEngine(
                     runCatching { verifyScheduledResult(context, verifier, retry) }
                         .onFailure { error -> errorReporter("verify", error) }
                 },
-                VERIFY_DELAY_MS,
+                delayMs,
                 TimeUnit.MILLISECONDS
             )
         }.onFailure { error ->
@@ -288,10 +357,15 @@ class AutoSkipEngine(
 
     private fun verifyScheduledResult(
         context: VerificationContext,
-        verifier: () -> AutoSkipClickVerification,
+        verifier: () -> AutoSkipClickVerification?,
         retry: (() -> AutoSkipExecutionResult?)?
     ) {
         val outcome = runAutoSkipVerificationFlow(context.result, verifier, retry)
+        if (outcome.observeAgain) {
+            // A later observation must never carry a fallback click into another window.
+            scheduleVerifyResult(context, verifier, retry = null, delayMs = RECHECK_DELAY_MS)
+            return
+        }
         if (outcome.markCooldown) {
             markClickCooldown(context.activePackageName, context.rule)
         }
@@ -304,7 +378,7 @@ class AutoSkipEngine(
         val now = SystemClock.uptimeMillis()
         pruneClickCooldowns(now)
         lastAppClickAt[packageName] = now
-        lastRuleClickAt[rule.id] = now
+        lastRuleClickAt[ruleCooldownKey(packageName, rule)] = now
         boundCooldownEntries(lastRuleClickAt, MAX_RULE_COOLDOWN_ENTRIES)
     }
 
@@ -330,18 +404,33 @@ class AutoSkipEngine(
         )
     }
 
-    private fun verifyClickResult(
+    private fun postClickVerifier(
+        original: AutoSkipWindow,
         matcher: AutoSkipRuleMatcher,
         rule: AutoSkipRule,
-        window: AutoSkipWindow
-    ): AutoSkipClickVerification {
-        val root = activeRoot(window) ?: return AutoSkipClickVerification(true, "ok; verified: window changed")
-        val stillMatched = matcher.findMatch(root, listOf(rule)) != null
-        return if (stillMatched) {
-            AutoSkipClickVerification(false, "ok; verified: target still visible")
-        } else {
-            AutoSkipClickVerification(true, "ok; verified: target disappeared")
+        config: AutoSkipRuntimeConfig,
+        revision: Long
+    ): () -> AutoSkipClickVerification? {
+        val check = AutoSkipPostClickCheck(original)
+
+        fun mayInspect(page: AutoSkipWindow): Boolean =
+            !executor.isShutdown && revision == SkipPolicy.revision && (!rule.isBuiltinSkip || screenReady()) &&
+                SkipPolicy.allowApp(appContext, page.packageName) && !SkipPolicy.dry(appContext) &&
+                !repository.isProtected(page.packageName, page.activity) &&
+                refreshRuntimeConfig("verify_config") == config &&
+                matcherFor(config.ruleDataGeneration) === matcher
+
+        fun targetVisible(page: AutoSkipWindow): Boolean? {
+            if (page.id != original.id && !isWindowReplaced(service.windows, original.id, page.id)) return null
+            val root = service.rootInActiveWindow ?: return null
+            if (!windows.matchesForVerification(page, root.packageName, root.windowId)) return null
+            val matched = matcher.targetVisible(root, rule) ?: return null
+            return matched.takeIf {
+                windows.observed === page && revision == SkipPolicy.revision && DeviceAccess.allowed && !executor.isShutdown
+            }
         }
+
+        return { check.sample(windows.observed, ::mayInspect, ::targetVisible) }
     }
 
     private fun canClick(packageName: String, rule: AutoSkipRule): Boolean {
@@ -350,10 +439,11 @@ class AutoSkipEngine(
         val lastApp = lastAppClickAt[packageName] ?: 0L
         val cooldown = appContext.featurePrefs().getLong("cooldown:$packageName", APP_COOLDOWN_MS)
         if (lastApp != 0L && now - lastApp < cooldown) return false
-        val lastRule = lastRuleClickAt[rule.id]
+        val ruleKey = ruleCooldownKey(packageName, rule)
+        val lastRule = lastRuleClickAt[ruleKey]
         if (lastRule != null) {
             if (now - lastRule < rule.cooldownMs) return false
-            lastRuleClickAt.remove(rule.id)
+            lastRuleClickAt.remove(ruleKey)
         }
         return true
     }
@@ -389,7 +479,8 @@ class AutoSkipEngine(
     private data class PendingEvaluation(
         val window: AutoSkipWindow,
         val runtimeConfig: AutoSkipRuntimeConfig,
-        val revision: Long = SkipPolicy.revision
+        val revision: Long = SkipPolicy.revision,
+        val launch: AutoSkipLaunchScan? = null
     )
 
     companion object {
@@ -397,9 +488,15 @@ class AutoSkipEngine(
         private const val MIN_EVENT_INTERVAL_MS = 250L
         private const val APP_COOLDOWN_MS = 3000L
         private const val VERIFY_DELAY_MS = 350L
+        private const val RECHECK_DELAY_MS = 180L
         private const val MAX_RULE_COOLDOWN_ENTRIES = 1024
     }
 }
+
+// An overlay covering the ad is not evidence that the original window went away.
+internal fun isWindowReplaced(visible: List<AccessibilityWindowInfo>, originalId: Int, activeId: Int): Boolean =
+    visible.none { it.id == originalId } &&
+        visible.any { it.id == activeId && it.isActive && it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
 
 internal fun removeExpiredCooldownEntries(
     entries: MutableMap<String, Long>,
@@ -433,17 +530,18 @@ internal fun isRuleExecutionCurrent(
 
 internal data class AutoSkipVerificationOutcome(
     val resultToRecord: AutoSkipExecutionResult?,
-    val markCooldown: Boolean
+    val markCooldown: Boolean,
+    val observeAgain: Boolean = false
 )
 
 internal fun runAutoSkipVerificationFlow(
     originalResult: AutoSkipExecutionResult,
-    verifier: () -> AutoSkipClickVerification,
+    verifier: () -> AutoSkipClickVerification?,
     retry: (() -> AutoSkipExecutionResult?)?
 ): AutoSkipVerificationOutcome {
     val verification = runCatching { verifier() }.getOrElse { error ->
         AutoSkipClickVerification(true, "ok; verification failed: ${error.javaClass.simpleName}")
-    }
+    } ?: return AutoSkipVerificationOutcome(resultToRecord = null, markCooldown = false, observeAgain = true)
     if (verification.accepted) {
         return AutoSkipVerificationOutcome(
             resultToRecord = originalResult.copy(message = verification.message),

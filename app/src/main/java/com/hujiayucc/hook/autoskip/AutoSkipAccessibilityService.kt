@@ -1,5 +1,7 @@
 package com.hujiayucc.hook.autoskip
 
+import com.hujiayucc.hook.author.access.DeviceAccess
+
 import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
@@ -38,6 +40,7 @@ class AutoSkipAccessibilityService : AccessibilityService() {
         Thread(task, "AutoSkipKeepAlive").apply { isDaemon = true }
     }
     private var notificationPackageName: String? = null
+    private var notificationHidden = false
     private var heartbeatFuture: ScheduledFuture<*>? = null
     private var scheduledHeartbeatIntervalMs = 0L
     private var engineGeneration = 0
@@ -45,7 +48,7 @@ class AutoSkipAccessibilityService : AccessibilityService() {
     @Volatile
     private var lastHealthWriteAt = 0L
     @Volatile
-    private var lastNotificationPostAt = 0L
+    private var lastNotificationRefreshAt = 0L
     @Volatile
     private var foregroundStarted = false
     @Volatile
@@ -55,7 +58,12 @@ class AutoSkipAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        bound = this
         current = null
+        if (!DeviceAccess.allowed) {
+            suspendInterception()
+            return
+        }
         runCatching {
             ensureServiceInfo()
             recreateEngine()
@@ -76,18 +84,28 @@ class AutoSkipAccessibilityService : AccessibilityService() {
         }
     }
 
+    @Synchronized
+    private fun suspendInterception() {
+        stopHeartbeat()
+        releaseEngine()
+        stopForegroundNotification()
+        cancelRunningNotification(this)
+        if (current === this) {
+            current = null
+            AutoSkipHealth.markDisconnected(this, "authorization")
+        }
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null) return
+        if (event == null || !DeviceAccess.allowed) return
         if (!ensureEngine("event")) return
         val activeEngine = engine ?: return
-        val packageName = notificationPackageNameFromEvent(event)
-        val canUpdateTitle = isNotificationTitleEvent(event, packageName)
+        val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
+        val activePackage = activeRoot?.packageName?.toString().orEmpty()
+        runCatching { updateRunningNotification(event, activePackage) }
+            .onFailure { recordKeepAliveError("notification", it) }
         runCatching {
-            markNotificationEventIfNeeded(event, if (canUpdateTitle) packageName else "")
-            if (canUpdateTitle) {
-                updateNotificationForPackage(packageName)
-            }
-            activeEngine.onAccessibilityEvent(event)
+            activeEngine.onAccessibilityEvent(event, activePackage, activeRoot?.windowId ?: -1)
         }.onSuccess {
             consecutiveEventFailures = 0
             markHealthy()
@@ -97,7 +115,7 @@ class AutoSkipAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        if (current !== this || engine == null) return
+        if (!DeviceAccess.allowed || current !== this || engine == null) return
         val now = System.currentTimeMillis()
         if (now - lastHealthWriteAt < SERVICE_HEARTBEAT_INTERVAL_MS) return
         lastHealthWriteAt = now
@@ -113,6 +131,7 @@ class AutoSkipAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        if (bound === this) bound = null
         AutoSkipHealth.markDisconnected(this, "unbind")
         stopHeartbeat()
         stopForegroundNotification()
@@ -123,6 +142,8 @@ class AutoSkipAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        if (bound === this) bound = null
+        stopHeartbeat()
         AutoSkipHealth.markDisconnected(this, "destroy")
         if (current === this) current = null
         stopForegroundNotification()
@@ -138,7 +159,9 @@ class AutoSkipAccessibilityService : AccessibilityService() {
         runCatching { activeEngine?.shutdown() }
     }
 
+    @Synchronized
     private fun ensureEngine(reason: String): Boolean {
+        if (!DeviceAccess.allowed || bound !== this) return false
         if (engine != null) return true
         return runCatching {
             recreateEngine()
@@ -156,12 +179,15 @@ class AutoSkipAccessibilityService : AccessibilityService() {
         }.getOrDefault(false)
     }
 
+    @Synchronized
     private fun refreshKeepAlive() {
+        if (bound !== this) return
+        if (!DeviceAccess.allowed) return suspendInterception()
         val serviceKeepAliveEnabled = AutoSkipSettings.serviceKeepAliveEnabled(this)
         val daemonKeepAliveEnabled = AutoSkipSettings.daemonKeepAliveEnabled(this)
         val engineReady = serviceKeepAliveEnabled && ensureEngine("keep_alive")
         if (shouldRunAccessibilityForeground(serviceKeepAliveEnabled, engineReady)) {
-            showRunningNotification()
+            updateRunningNotification()
         } else {
             stopForegroundNotification()
             cancelRunningNotification(this)
@@ -201,7 +227,9 @@ class AutoSkipAccessibilityService : AccessibilityService() {
         scheduledHeartbeatIntervalMs = 0L
     }
 
+    @Synchronized
     private fun keepAliveTick() {
+        if (!DeviceAccess.allowed || bound !== this) return stopHeartbeat()
         val serviceKeepAliveEnabled = AutoSkipSettings.serviceKeepAliveEnabled(this)
         val daemonKeepAliveEnabled = AutoSkipSettings.daemonKeepAliveEnabled(this)
         if (!serviceKeepAliveEnabled) {
@@ -220,9 +248,9 @@ class AutoSkipAccessibilityService : AccessibilityService() {
             AutoSkipHealth.markHeartbeat(this, engineGeneration)
         }
         if (shouldRunAccessibilityForeground(serviceKeepAliveEnabled, engineReady) &&
-            now - lastNotificationPostAt >= NOTIFICATION_REFRESH_INTERVAL_MS
+            now - lastNotificationRefreshAt >= NOTIFICATION_REFRESH_INTERVAL_MS
         ) {
-            showRunningNotification()
+            updateRunningNotification()
         }
         if (!engineReady) {
             stopForegroundNotification()
@@ -239,6 +267,9 @@ class AutoSkipAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_WINDOWS_CHANGED or
             AccessibilityEvent.TYPE_VIEW_FOCUSED
         info.eventTypes = info.eventTypes or requiredEvents
+        // A positive timeout lets a late starting-window event replace the actual activity.
+        // Throttle evaluations in AutoSkipEngine after every window transition has been observed.
+        info.notificationTimeout = 0L
         info.flags = info.flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
             AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
         serviceInfo = info
@@ -246,6 +277,7 @@ class AutoSkipAccessibilityService : AccessibilityService() {
 
     @Synchronized
     private fun recreateEngine() {
+        check(DeviceAccess.allowed && bound === this)
         val previousEngine = engine
         engine = null
         runCatching { previousEngine?.shutdown() }
@@ -294,34 +326,9 @@ class AutoSkipAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun notificationPackageNameFromEvent(event: AccessibilityEvent): String {
-        val eventPackageName = event.packageName?.toString().orEmpty()
-            .takeIf { !isIgnoredNotificationPackage(it) }
-            .orEmpty()
-        val activeWindowPackageName = runCatching {
-            rootInActiveWindow?.packageName?.toString().orEmpty()
-        }.getOrDefault("")
-            .takeIf { !isIgnoredNotificationPackage(it) }
-            .orEmpty()
-        return selectNotificationTitlePackageName(
-            eventType = event.eventType,
-            eventPackageName = eventPackageName,
-            activeWindowPackageName = activeWindowPackageName
-        )
-    }
-
-    private fun isNotificationTitleEvent(event: AccessibilityEvent, packageName: String): Boolean {
-        return packageName.isNotBlank() && when (event.eventType) {
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
-            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
-            AccessibilityEvent.TYPE_WINDOWS_CHANGED,
-            AccessibilityEvent.TYPE_VIEW_FOCUSED -> true
-            else -> false
-        }
-    }
-
     private fun markNotificationEventIfNeeded(event: AccessibilityEvent, packageName: String) {
         val now = System.currentTimeMillis()
+        if (now - lastHealthWriteAt < DAEMON_HEARTBEAT_INTERVAL_MS) return
         val serviceKeepAliveEnabled = AutoSkipSettings.serviceKeepAliveEnabled(this)
         val daemonKeepAliveEnabled = AutoSkipSettings.daemonKeepAliveEnabled(this)
         val writeIntervalMs = healthWriteIntervalMs(serviceKeepAliveEnabled, daemonKeepAliveEnabled)
@@ -338,9 +345,39 @@ class AutoSkipAccessibilityService : AccessibilityService() {
         )
     }
 
-    private fun showRunningNotification(packageName: String? = notificationPackageName) {
-        lastNotificationPostAt = System.currentTimeMillis()
-        val notification = buildRunningNotification(this, packageName, engineGeneration)
+    // Serialize event, heartbeat and settings updates. A title filter alone would leave
+    // the previous app's notification visible, including when returning to that same app.
+    @Synchronized
+    private fun updateRunningNotification(event: AccessibilityEvent? = null, activePackage: String? = null) {
+        if (bound !== this || engine == null || !DeviceAccess.allowed) return
+        val active = activePackage ?: runCatching { rootInActiveWindow?.packageName?.toString() }
+            .getOrNull().orEmpty()
+        val source = event?.packageName?.toString().orEmpty()
+        val wasHidden = notificationHidden
+        notificationHidden = shouldHideAutoSkipNotification(active, event?.eventType ?: 0, source, wasHidden)
+        if (notificationHidden) {
+            if (!wasHidden || event == null) {
+                stopForegroundNotification()
+                cancelRunningNotification(this)
+                lastNotificationRefreshAt = System.currentTimeMillis()
+            }
+            if (event != null) markNotificationEventIfNeeded(event, "")
+            return
+        }
+
+        val activeTitle = active.takeUnless(::isIgnoredNotificationPackage).orEmpty()
+        val title = if (event == null) activeTitle else selectNotificationTitlePackageName(
+            eventType = event.eventType,
+            eventPackageName = source.takeUnless(::isIgnoredNotificationPackage).orEmpty(),
+            activeWindowPackageName = activeTitle
+        )
+        if (event != null) markNotificationEventIfNeeded(event, title)
+        val titleChanged = title.isNotBlank() && title != notificationPackageName
+        if (titleChanged) notificationPackageName = title
+        if (event != null && !wasHidden && !titleChanged) return
+        if (event != null && !AutoSkipSettings.serviceKeepAliveEnabled(this)) return
+        lastNotificationRefreshAt = System.currentTimeMillis()
+        val notification = buildRunningNotification(this, notificationPackageName, engineGeneration)
         val foregroundUpdated = runCatching {
             startForeground(NOTIFICATION_ID, notification)
             foregroundStarted = true
@@ -355,19 +392,9 @@ class AutoSkipAccessibilityService : AccessibilityService() {
 
     private fun stopForegroundNotification() {
         if (!foregroundStarted) return
-        runCatching {
-            @Suppress("DEPRECATION")
-            stopForeground(true)
-        }
-        foregroundStarted = false
-    }
-
-    private fun updateNotificationForPackage(packageName: String) {
-        if (packageName.isBlank() || packageName == notificationPackageName) return
-        notificationPackageName = packageName
-        if (AutoSkipSettings.serviceKeepAliveEnabled(this)) {
-            showRunningNotification(packageName)
-        }
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            .onSuccess { foregroundStarted = false }
+            .onFailure { recordKeepAliveError("stop_foreground", it) }
     }
 
     companion object {
@@ -376,6 +403,28 @@ class AutoSkipAccessibilityService : AccessibilityService() {
         private const val MAX_CONSECUTIVE_FAILURES = 3
         @Volatile
         private var current: AutoSkipAccessibilityService? = null
+        @Volatile
+        private var bound: AutoSkipAccessibilityService? = null
+
+        internal fun onAccessChanged(context: Context) {
+            SkipPolicy.changed()
+            val service = bound
+            if (!DeviceAccess.allowed) {
+                SkipPolicy.latestPreview = ""
+                service?.suspendInterception() ?: cancelRunningNotification(context)
+            } else if (service != null) {
+                runCatching {
+                    service.ensureServiceInfo()
+                    service.ensureEngine("authorized")
+                    service.refreshKeepAlive()
+                }.onFailure { service.recordKeepAliveError("authorization", it) }
+            }
+            runCatching {
+                android.service.quicksettings.TileService.requestListeningState(
+                    context, android.content.ComponentName(context, SkipTile::class.java)
+                )
+            }.onFailure { android.util.Log.w("AutoSkip", "Could not refresh the Quick Settings tile") }
+        }
 
         fun isConnectedInCurrentProcess(): Boolean {
             return current != null
@@ -419,18 +468,6 @@ class AutoSkipAccessibilityService : AccessibilityService() {
                 .build()
         }
 
-        private fun postRunningNotification(
-            context: Context,
-            packageName: String?,
-            generation: Int = 0
-        ) {
-            postNotification(
-                context,
-                buildRunningNotification(context, packageName, generation),
-                generation
-            )
-        }
-
         private fun postNotification(context: Context, notification: Notification, generation: Int) {
             val appContext = context.applicationContext
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -461,7 +498,8 @@ class AutoSkipAccessibilityService : AccessibilityService() {
         private fun isIgnoredNotificationPackage(packageName: String?): Boolean {
             if (packageName.isNullOrBlank()) return true
             val normalized = packageName.lowercase(Locale.ROOT)
-            return normalized == "android" ||
+            return hidesAutoSkipNotification(normalized) ||
+                normalized == "android" ||
                 normalized == "system" ||
                 normalized == "com.android.systemui" ||
                 normalized == "com.miui.securitycenter" ||
@@ -485,24 +523,51 @@ class AutoSkipAccessibilityService : AccessibilityService() {
             runCatching { NotificationManagerCompat.from(context.applicationContext).cancel(NOTIFICATION_ID) }
         }
 
-        private fun hasFreshServiceHeartbeat(context: Context): Boolean {
-            return AutoSkipHealth.hasFreshHeartbeat(context)
+        internal fun refreshConnectedNotification() {
+            val service = current ?: return
+            service.mainExecutor.execute {
+                if (current !== service) return@execute
+                runCatching { service.refreshKeepAlive() }
+                    .onFailure { service.recordKeepAliveError("refresh_notification", it) }
+            }
         }
 
         fun refreshRunningNotification(context: Context) {
             AutoSkipDaemonManager.writeConfig(context, preserveExistingEnabled = true)
+            if (!DeviceAccess.allowed) {
+                bound?.suspendInterception() ?: cancelRunningNotification(context)
+                return
+            }
             val service = current
             if (service != null) {
                 service.refreshKeepAlive()
                 return
             }
-            if (AutoSkipSettings.serviceKeepAliveEnabled(context) && hasFreshServiceHeartbeat(context)) {
-                postRunningNotification(context, AutoSkipHealth.read(context)?.lastEventPackageName)
+            if (AutoSkipHealth.hasFreshHeartbeat(context)) {
+                // Only the accessibility process can check the live foreground window.
+                FeatureHub.requestNotificationRefresh(context)
             } else {
                 cancelRunningNotification(context)
             }
         }
     }
+}
+
+private fun hidesAutoSkipNotification(packageName: String): Boolean =
+    packageName == "miui.systemui.plugin" || packageName == "com.xiaomi.subscreencenter"
+
+internal fun shouldHideAutoSkipNotification(
+    activePackage: String,
+    eventType: Int,
+    eventPackage: String,
+    previouslyHidden: Boolean
+): Boolean {
+    // A rear display may send events while a completely different app is in front.
+    if (activePackage.isNotBlank()) return hidesAutoSkipNotification(activePackage)
+    if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && eventPackage.isNotBlank()) {
+        return hidesAutoSkipNotification(eventPackage)
+    }
+    return previouslyHidden
 }
 
 internal fun shouldRunAccessibilityForeground(

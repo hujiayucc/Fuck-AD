@@ -1,5 +1,8 @@
 package com.hujiayucc.hook.autoskip
 
+import com.hujiayucc.hook.author.R as AuthorR
+import com.hujiayucc.hook.author.access.DeviceAccess
+
 import androidx.core.content.edit
 import android.content.Context
 import com.hujiayucc.hook.R
@@ -19,11 +22,16 @@ class AutoSkipRuleRepository(private val context: Context) {
         isSensitivePackage(pkg) || isSensitiveActivity(activity) || appContext.featurePrefs().getBoolean("protected:$pkg", false)
 
     fun executableRules(packageName: String, activity: String?, generation: Long? = null): List<AutoSkipRule> {
+        if (!DeviceAccess.allowed) return emptyList()
         if (isProtected(packageName, activity) || !SkipPolicy.allowApp(appContext, packageName)) return emptyList()
         val snapshot = snapshot()
         if (generation != null && snapshot.generation != generation) return emptyList()
+        val skipOnly = isKaraokeSplash(packageName, activity)
         return snapshot.rulesForPackage(packageName)
-            .filter { rule -> rule.appliesTo(packageName, activity) && SkipPolicy.allowRule(appContext, packageName, rule) }
+            .filter { rule ->
+                (!skipOnly || rule.isBuiltinSkip) && rule.appliesTo(packageName, activity) &&
+                    SkipPolicy.allowRule(appContext, packageName, rule)
+            }
     }
 
     internal fun viewState(): AutoSkipRuleViewState {
@@ -43,7 +51,12 @@ class AutoSkipRuleRepository(private val context: Context) {
 
     fun sources(): List<AutoSkipRuleSourceConfig> = store.read().sources
 
+    private fun requireEditing() {
+        check(DeviceAccess.allowed) { appContext.getString(AuthorR.string.access_read_only) }
+    }
+
     fun addSource(url: String): AutoSkipUpdateResult = synchronized(store) {
+        requireEditing()
         val normalized = url.trim()
         if (!normalized.startsWith("http://") && !normalized.startsWith("https://")) {
             return AutoSkipUpdateResult(false, appContext.getString(R.string.auto_skip_result_invalid_url), 0, 0, 0)
@@ -63,6 +76,7 @@ class AutoSkipRuleRepository(private val context: Context) {
     }
 
     internal fun prepareNew(url: String): PreparedUpdate {
+        requireEditing()
         val normalized = url.trim()
         require(normalized.startsWith("https://") || normalized.startsWith("http://")) {
             appContext.getString(R.string.auto_skip_result_invalid_url)
@@ -78,6 +92,7 @@ class AutoSkipRuleRepository(private val context: Context) {
     }
 
     fun setSourceEnabled(sourceId: String, enabled: Boolean): AutoSkipUpdateResult = synchronized(store) {
+        requireEditing()
         val target = sources().firstOrNull { it.id == sourceId } ?: return sourceNotFound()
         if (target.enabled != enabled) {
             store.update { data ->
@@ -97,6 +112,7 @@ class AutoSkipRuleRepository(private val context: Context) {
         AutoSkipUpdateResult(false, appContext.getString(R.string.auto_skip_result_source_not_found), 0, 0, 1)
 
     fun deleteSource(sourceId: String): AutoSkipUpdateResult = synchronized(store) {
+        requireEditing()
         val target = sources().firstOrNull { it.id == sourceId } ?: return sourceNotFound()
         val removed = store.read().subscriptions[sourceId].orEmpty().size
         store.update { data ->
@@ -131,23 +147,27 @@ class AutoSkipRuleRepository(private val context: Context) {
     )
 
     internal fun prepare(only: String? = null): PreparedUpdate {
+        requireEditing()
         val start = store.read()
         return prepare(start,start.sources,only,false)
     }
 
     private fun prepare(start: AutoSkipRuleData, sources: List<AutoSkipRuleSourceConfig>,
                         only: String?, fullEnable: Boolean): PreparedUpdate {
+        requireEditing()
         val state = SourceUpdateState(start.subscriptions)
         val targets = sources.filter { it.enabled && (only == null || only == it.id) }
         require(targets.isNotEmpty()) { appContext.getString(R.string.auto_skip_result_no_enabled_source) }
         val enable = if (fullEnable) targets.map { it.url }.toSet() else emptySet()
         sources.forEach { source ->
+            requireEditing()
             if (source in targets) updateSource(source, enable, state)
             else state.updatedSources.add(source)
         }
         val result = sourceUpdateResult(state)
         val overlaps = detectConflicts(start.copy(sources = sources, subscriptions = state.newRules))
         return PreparedUpdate(result,overlaps) {
+            requireEditing()
             if (state.shouldPersistRules && !persistSourceUpdate(start, state)) {
                 AutoSkipUpdateResult(false, appContext.getString(R.string.auto_skip_result_changed_during_update), 0, 0, 1)
             } else result
@@ -158,6 +178,7 @@ class AutoSkipRuleRepository(private val context: Context) {
         conflicts(builtinRules() + data.sources.filter { it.enabled }.flatMap { data.subscriptions[it.id].orEmpty() } + data.local)
 
     internal fun rollback(id: String, version: Long) = synchronized(store) {
+        requireEditing()
         val data = store.read()
         require(data.sources.any { it.id == id })
         val history = RuleHistory(appContext,id)
@@ -279,6 +300,7 @@ class AutoSkipRuleRepository(private val context: Context) {
     }
 
     private fun persistSourceUpdate(start: AutoSkipRuleData, state: SourceUpdateState): Boolean = synchronized(store) {
+        requireEditing()
         val committed = store.update(expected = start) { data ->
             for ((id, rules) in state.newRules) {
                 val old = data.subscriptions[id].orEmpty()
@@ -314,6 +336,7 @@ class AutoSkipRuleRepository(private val context: Context) {
     }
 
     fun importLocalRules(json: String): AutoSkipUpdateResult = synchronized(store) {
+        requireEditing()
         val imported = AutoSkipRuleParser.parseRules(json, AutoSkipRuleSource.LOCAL, "local")
             .map { it.copy(source = AutoSkipRuleSource.LOCAL, sourceId = "local") }
         if (imported.isEmpty()) return AutoSkipUpdateResult(false, appContext.getString(R.string.auto_skip_result_no_valid_rule), 0, 0, 0)
@@ -333,6 +356,7 @@ class AutoSkipRuleRepository(private val context: Context) {
     }
 
     fun saveLocalRule(json: String, replaceRuleId: String? = null): AutoSkipUpdateResult = synchronized(store) {
+        requireEditing()
         val parsed = AutoSkipRuleParser.parseSingleRule(json, AutoSkipRuleSource.LOCAL, "local")
             ?.copy(source = AutoSkipRuleSource.LOCAL, sourceId = "local")
             ?: return AutoSkipUpdateResult(false, appContext.getString(R.string.auto_skip_result_no_valid_rule), 0, 0, 1)
@@ -355,6 +379,7 @@ class AutoSkipRuleRepository(private val context: Context) {
     }
 
     fun deleteLocalRule(ruleId: String): AutoSkipUpdateResult = synchronized(store) {
+        requireEditing()
         val old = store.read().local
         val next = old.filterNot { it.id == ruleId }
         if (next.size == old.size) return AutoSkipUpdateResult(false, appContext.getString(R.string.auto_skip_result_rule_not_found), 0, 0, 1)
@@ -363,6 +388,7 @@ class AutoSkipRuleRepository(private val context: Context) {
     }
 
     private fun saveLocalRules(rules: List<AutoSkipRule>) {
+        requireEditing()
         store.update { it.copy(local = rules, lastUpdateTime = System.currentTimeMillis()) }
     }
 
@@ -413,6 +439,7 @@ class AutoSkipRuleRepository(private val context: Context) {
     }
 
     private fun downloadRules(source: AutoSkipRuleSourceConfig): List<AutoSkipRule> {
+        requireEditing()
         if (source.url == OFFICIAL_URL) {
             return AutoSkipRuleParser.parseRules(OfficialRules.download(appContext), AutoSkipRuleSource.SUBSCRIPTION, source.id)
                 .map { it.copy(source = AutoSkipRuleSource.SUBSCRIPTION, sourceId = source.id) }
@@ -475,17 +502,23 @@ class AutoSkipRuleRepository(private val context: Context) {
     }
 
     private fun builtinRules(): List<AutoSkipRule> {
-        val genericSkipRegex = """^\\s*(?:\\d+\\s*(?:s|S|秒)?\\s*)?(?:跳[过過](?:广告|廣告)?|[Ss]kip(?:\\s*[Aa]d(?:s)?)?)(?:\\s*[：:/\\-]?\\s*\\d+\\s*(?:s|S|秒)?)?\\s*$"""
+        // Match the whole control. Music intros, episode controls and "5秒后可跳过" are not skip buttons.
+        val space = """[\\s\\u00a0\\u200b\\u3000]{0,4}"""
+        val divider = """$space(?:[|｜丨·:：/,，-]$space)?"""
+        val timer = """[0-9０-９]{1,2}(?:$space[sS秒])?"""
+        val count = """(?:$timer|\\($space$timer$space\\)|（$space$timer$space）|\\[$space$timer$space\\])"""
+        val label = """(?:跳$space[过過](?:$space(?:广告|廣告))?|[Ss][Kk][Ii][Pp](?:$space[Aa][Dd][Ss]?)?)"""
+        val genericSkipRegex = """^$space(?:(?:广告|廣告)$divider)?(?:$count$divider)?$label(?:$divider$count)?$space$"""
         return listOf(
             AutoSkipRule(
-                id = "builtin.skip.top_right",
+                id = BUILTIN_SKIP_ID,
                 name = context.getString(com.hujiayucc.hook.R.string.auto_skip_builtin_top_right_skip),
                 enabled = true,
                 packageName = "*",
                 activity = "*",
                 priority = 80,
                 cooldownMs = 3000L,
-                delayMs = 250L,
+                delayMs = 80L,
                 match = AutoSkipMatch(
                     gkdSelectors = listOf(
                         """*[text~="$genericSkipRegex"]""",

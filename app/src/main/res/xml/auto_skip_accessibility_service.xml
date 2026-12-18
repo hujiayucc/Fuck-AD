@@ -6,4 +6,4 @@
         android:canPerformGestures="true"
         android:canRetrieveWindowContent="true"
         android:description="@string/auto_skip_service_description"
-        android:notificationTimeout="120" />
+        android:notificationTimeout="0" />
