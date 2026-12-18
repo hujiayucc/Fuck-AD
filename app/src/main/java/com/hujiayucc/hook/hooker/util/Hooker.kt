@@ -1,5 +1,6 @@
 package com.hujiayucc.hook.hooker.util
 
+import com.hujiayucc.hook.author.access.ModuleAccess
 import android.app.Application
 import android.util.Log
 import com.hujiayucc.hook.ModuleMain.Companion.module
@@ -316,11 +317,11 @@ abstract class Hooker {
     }
 
     protected fun runMain(function: () -> Unit) {
-        HookerRetryScheduler.post(Loader.guarded(function))
+        HookerRetryScheduler.post(ModuleAccess.guarded(function))
     }
 
     protected fun runMainDelayed(delayMillis: Long, function: () -> Unit) {
-        HookerRetryScheduler.postDelayed(delayMillis, Loader.guarded(function))
+        HookerRetryScheduler.postDelayed(delayMillis, ModuleAccess.guarded(function))
     }
 
     val HookCallback.instance: Any get() = thisObject as Any

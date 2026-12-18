@@ -1,5 +1,6 @@
 package com.hujiayucc.hook.hooker.util
 
+import com.hujiayucc.hook.author.access.ModuleAccess
 import com.hujiayucc.hook.ModuleMain.Companion.module
 import io.github.libxposed.api.XposedInterface
 import java.lang.reflect.Executable
@@ -14,7 +15,7 @@ internal class HookInstaller(
 ) {
 
     fun install(executable: Executable, dsl: HookDsl) {
-        if (!Loader.isAuthorized()) return
+        if (!ModuleAccess.isAuthorized()) return
         val installKey = executable.installKey()
         if (!installedHookKeys.add(installKey)) {
             HookerLogger.hookDebug("Skip duplicate hook: ${executable.toGenericString()}")
@@ -23,7 +24,7 @@ internal class HookInstaller(
 
         try {
             val handle = module.hook(executable).intercept { hookChain ->
-                if (!Loader.isAuthorized()) return@intercept hookChain.proceed()
+                if (!ModuleAccess.isAuthorized()) return@intercept hookChain.proceed()
                 val callback = InstalledHookCallback(executable, hookChain)
 
                 dsl.replaceBlock?.let { replace ->

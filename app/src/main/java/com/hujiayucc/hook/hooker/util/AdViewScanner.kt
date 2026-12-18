@@ -1,5 +1,6 @@
 package com.hujiayucc.hook.hooker.util
 
+import com.hujiayucc.hook.author.access.ModuleAccess
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -44,7 +45,7 @@ internal object AdViewScanner {
 
     fun scheduleBurst(root: View, reason: String) {
         val reference = WeakReference(root)
-        val scanIfCurrent = Loader.guarded {
+        val scanIfCurrent = ModuleAccess.guarded {
             reference.get()?.takeIf { it.isAttachedToWindow }?.let { scan(it, reason) }
         }
         listOf(0L, 180L, 360L, 720L, 1_500L, 3_000L, 5_000L).forEach { delay ->

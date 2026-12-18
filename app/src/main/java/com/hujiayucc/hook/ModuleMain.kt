@@ -1,14 +1,13 @@
 package com.hujiayucc.hook
 
+import com.hujiayucc.hook.author.access.ModuleAccess
 import android.content.SharedPreferences
 import android.util.Log
 import com.hujiayucc.hook.data.FallbackSharedPreferences
-import com.hujiayucc.hook.author.JwtUtils
 import com.hujiayucc.hook.hooker.sdk.SdkHookerRegistry
 import com.hujiayucc.hook.hooker.app.HookerRegistry
 import com.hujiayucc.hook.hooker.sdk.SdkHookerResolver
 import com.hujiayucc.hook.hooker.util.ClickInfo
-import com.hujiayucc.hook.hooker.util.Loader
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface
 
@@ -46,7 +45,7 @@ class ModuleMain : XposedModule() {
             }
         }
         prefs = remotePreferences.getOrDefault(FallbackSharedPreferences)
-        Loader.bind(prefs)
+        ModuleAccess.bind(prefs.takeUnless { it === FallbackSharedPreferences })
         log(
             Log.INFO,
             TAG,
@@ -60,11 +59,10 @@ class ModuleMain : XposedModule() {
         try {
             if (prefs === FallbackSharedPreferences) {
                 prefs = runCatching { getRemotePreferences(PREFS_NAME) }.getOrDefault(FallbackSharedPreferences)
-                Loader.bind(prefs)
+                ModuleAccess.bind(prefs.takeUnless { it === FallbackSharedPreferences })
             }
-            val status = Loader.status()
-            if (status != JwtUtils.Status.AUTHORIZED) {
-                logIfDebug("Skip hooks: ${param.packageName}, authorization=$status")
+            if (!ModuleAccess.isAuthorized()) {
+                logIfDebug("Skip hooks: ${param.packageName}")
                 return
             }
             val appHookers = HookerRegistry.create(param.packageName)

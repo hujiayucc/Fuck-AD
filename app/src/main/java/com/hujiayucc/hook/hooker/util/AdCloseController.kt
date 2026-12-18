@@ -1,5 +1,6 @@
 package com.hujiayucc.hook.hooker.util
 
+import com.hujiayucc.hook.author.access.ModuleAccess
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -30,7 +31,7 @@ internal object AdCloseController {
 
     private fun attempt(reference: WeakReference<View>, reason: String, retry: Int) {
         val view = reference.get() ?: return
-        if (!Loader.isAuthorized()) {
+        if (!ModuleAccess.isAuthorized()) {
             pending.remove(view)
             return
         }
@@ -84,7 +85,7 @@ internal object AdCloseController {
 
     private fun verify(view: View, reason: String) {
         val reference = WeakReference(view)
-        mainHandler.postDelayed(Loader.guarded {
+        mainHandler.postDelayed(ModuleAccess.guarded {
             val view = reference.get() ?: return@guarded
             if (!view.isShown || !view.isAttachedToWindow) runCatching { Dismissals.confirmed(view.context) }
             HookerLogger.hookDebug(
