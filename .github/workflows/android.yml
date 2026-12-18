@@ -24,6 +24,6 @@ jobs:
       - name: Install Android SDK
         run: sdkmanager "platforms;android-37.0" "build-tools;36.0.0"
       - name: Test and verify module metadata in the APK
-        run: ./gradlew -PhostTests :app:testDebugUnitTest :author:testDebugUnitTest :app:verifyDebugXposedApk :app:assembleDebugAndroidTest :app:lintDebug :author:lintDebug
+        run: ./gradlew -PhostTests :gkd-selector:jvmTest :app:testDebugUnitTest :author:testDebugUnitTest :app:verifyDebugXposedApk :app:assembleDebugAndroidTest :app:lintDebug :author:lintDebug
       - name: Verify unsigned release APK
         run: ./gradlew :app:assembleUnsignedRelease

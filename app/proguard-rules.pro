@@ -7,7 +7,15 @@
 
 -keep @interface com.hujiayucc.hook.annotation.Run { *; }
 -keep @interface com.hujiayucc.hook.annotation.RunJiaGu { *; }
--keep @com.hujiayucc.hook.annotation.Run class * { *; }
--keep @com.hujiayucc.hook.annotation.RunJiaGu class * { *; }
+# AppList scans the original package and reads annotations. Keep the class names and
+# Kotlin object entry points, while allowing R8 to shrink unrelated implementation members.
+-keep,allowoptimization @com.hujiayucc.hook.annotation.Run class * {
+    <init>();
+    public static final *** INSTANCE;
+}
+-keep,allowoptimization @com.hujiayucc.hook.annotation.RunJiaGu class * {
+    <init>();
+    public static final *** INSTANCE;
+}
 
 -keepattributes Signature,InnerClasses,EnclosingMethod,*Annotation*

@@ -17,11 +17,17 @@ local.properties
 /Author/
 /Author/.idea/misc.xml
 .idea/kotlinc.xml
-/.kotlin/
+.kotlin/
 /.idea/
 /FuckAD-Author/FuckAD-Author.iml
 
 .backup/
 .operit/
+.playwright-mcp/
 keystore.properties
 *.jks
+/*_sign.apk
+
+# Local MySQL exports may contain production accounts and credentials.
+/*_mysql_data_*.sql
+/*_mysql_data_*.sql.gz

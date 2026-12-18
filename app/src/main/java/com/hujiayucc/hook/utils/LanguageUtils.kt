@@ -8,6 +8,7 @@ import android.content.res.Configuration
 import android.content.res.Resources
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
+import com.hujiayucc.hook.R
 import com.hujiayucc.hook.ui.activity.MainActivity
 import java.util.Locale
 
@@ -67,8 +68,8 @@ object LanguageUtils {
         }
         val options = ActivityOptions.makeCustomAnimation(
             context,
-            androidx.appcompat.R.anim.abc_fade_in,
-            androidx.appcompat.R.anim.abc_fade_out
+            R.anim.locale_fade_in,
+            R.anim.locale_fade_out
         ).toBundle()
 
         context.startActivity(intent, options)

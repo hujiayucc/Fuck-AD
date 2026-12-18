@@ -15,7 +15,7 @@
 
 ```sh
 git submodule update --init author gkd
-./gradlew :app:testDebugUnitTest :author:testDebugUnitTest :app:verifyDebugXposedApk
+./gradlew -PhostTests :gkd-selector:jvmTest :app:testDebugUnitTest :author:testDebugUnitTest :app:verifyDebugXposedApk
 ```
 
 Gradle 根据 [scopes.txt](app/src/main/xposed/scopes.txt) 生成 `META-INF/xposed/scope.list`。按包名排序并去重。需要本地 AAPT2 的环境可在命令后追加 `-Pandroid.aapt2FromMavenOverride=/absolute/path/to/aapt2`。

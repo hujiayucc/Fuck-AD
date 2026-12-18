@@ -16,7 +16,7 @@ Use JDK 17, Android SDK 37 and Build Tools 36.0.0. Initialize the Android submod
 
 ```sh
 git submodule update --init author gkd
-./gradlew :app:testDebugUnitTest :author:testDebugUnitTest :app:verifyDebugXposedApk
+./gradlew -PhostTests :gkd-selector:jvmTest :app:testDebugUnitTest :author:testDebugUnitTest :app:verifyDebugXposedApk
 ```
 
 Gradle generates `META-INF/xposed/scope.list` from [scopes.txt](app/src/main/xposed/scopes.txt). Keep the source list sorted and unique. For a host that needs a local AAPT2 binary, add `-Pandroid.aapt2FromMavenOverride=/absolute/path/to/aapt2` to the command.
