@@ -1,5 +1,7 @@
 package com.hujiayucc.hook.autoskip
 
+import com.hujiayucc.hook.author.access.DeviceAccess
+
 import android.content.Context
 import com.hujiayucc.hook.R
 import java.io.File
@@ -19,7 +21,7 @@ object AutoSkipDaemonManager {
 
     internal const val STATUS_STALE_AFTER_MS = 90_000L
     internal const val AUTO_REPAIR_COOLDOWN_MS = 15 * 60_000L
-    internal const val CURRENT_STATUS_SCHEMA_VERSION = 4
+    internal const val CURRENT_STATUS_SCHEMA_VERSION = 5
 
     fun configFile(context: Context): File {
         return File(context.applicationContext.noBackupFilesDir, CONFIG_FILE)
@@ -47,12 +49,25 @@ object AutoSkipDaemonManager {
             }.getOrNull()
             val existingJson = existing?.let { text -> runCatching { JSONObject(text) }.getOrNull() }
             val daemonEnabled = enabledOverride ?: if (preserveExistingEnabled) {
-                existingJson?.optBoolean("enabled") ?: AutoSkipSettings.daemonKeepAliveEnabled(appContext)
+                existingJson?.optBoolean("requested", existingJson.optBoolean("enabled"))
+                    ?: AutoSkipSettings.daemonKeepAliveEnabled(appContext)
             } else {
                 AutoSkipSettings.daemonKeepAliveEnabled(appContext)
             }
+            // Retain the user's choice independently of the short-lived runtime grant.
+            val now = System.currentTimeMillis()
+            val grant = DeviceAccess.snapshot()
+            val remaining = grant.remaining(android.os.SystemClock.elapsedRealtime())
             val jsonText = JSONObject().apply {
-                put("enabled", daemonEnabled)
+                put("requested", daemonEnabled)
+                // Pre-v5 daemons only consult "enabled". Keep them dormant until upgraded.
+                put("enabled", false)
+                put("runAuthorized", daemonEnabled && remaining > 0)
+                if (daemonEnabled && remaining > 0) {
+                    put("authorizedAt", now / 1000L)
+                    put("authorizedUntil", (now + remaining) / 1000L)
+                    put("elapsedUntil", grant.until / 1000L)
+                }
             }.toString()
             if (existing == jsonText) return@runCatching true
             AutoSkipAtomicFile.writeText(file, jsonText)
@@ -99,6 +114,7 @@ object AutoSkipDaemonManager {
     }
 
     fun installOrUpdate(context: Context): DaemonOperationResult {
+        if (!DeviceAccess.allowed) return DaemonOperationResult(false, "authorization required")
         if (!writeConfig(context, enabledOverride = true)) {
             return DaemonOperationResult(false, "config write failed")
         }
@@ -115,7 +131,7 @@ object AutoSkipDaemonManager {
             "sh ${shellQuote(DAEMON_SCRIPT_PATH)} start"
         ).joinToString(" && ")
         val commandStartedAt = System.currentTimeMillis() / 1_000L * 1_000L
-        if (!runRootCommand(command)) {
+        if (!DeviceAccess.allowed || !runRootCommand(command)) {
             return DaemonOperationResult(false, "root command failed")
         }
         return if (waitForDaemonStartup(appContext, commandStartedAt)) {

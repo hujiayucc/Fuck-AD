@@ -1,10 +1,13 @@
 import com.android.build.api.artifact.SingleArtifact
 import com.android.build.api.variant.BuiltArtifactsLoader
+import com.android.build.api.variant.FilterConfiguration
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.Property
+import org.gradle.api.provider.SetProperty
 import org.gradle.api.tasks.CacheableTask
+import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.Internal
@@ -68,11 +71,56 @@ val buildTimeMillis = sourceDateEpoch?.let { value ->
 } ?: System.currentTimeMillis()
 
 val verifyReleaseSigning = tasks.register("verifyReleaseSigning") {
+    dependsOn(":author:verifyReleaseAuthorization")
     doLast {
         check(hasReleaseSigningConfig) {
             "Release signing requires keystore.properties with storeFile, storePassword, keyAlias, " +
                 "keyPassword, and an existing keystore file"
         }
+    }
+}
+
+@CacheableTask
+abstract class GenerateWatchdogTask : DefaultTask() {
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sourceDirectory: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        // Only these sources belong in the installed script. No runtime imports.
+        val modules = listOf(
+            "config", "time", "files", "status", "health", "settings", "lease",
+            "transaction", "verify", "budget", "policy", "report", "recovery", "process", "main"
+        )
+        val root = sourceDirectory.get().asFile
+        val unlisted = root.listFiles().orEmpty()
+            .filter { it.extension == "sh" && it.nameWithoutExtension !in modules }
+        check(unlisted.isEmpty()) { "Unlisted watchdog sources: ${unlisted.joinToString { it.name }}" }
+        val declarations = Regex("""^([a-z][a-z0-9_]*)\(\)\s+[{(]""")
+        val functions = mutableSetOf<String>()
+        val script = buildString {
+            appendLine("#!/system/bin/sh")
+            appendLine("# Generated from app/src/main/watchdog. Edit the source modules.")
+            for (module in modules) {
+                val file = root.resolve("$module.sh")
+                appendLine()
+                appendLine("# --- ${file.name} ---")
+                file.forEachLine { line ->
+                    declarations.find(line)?.let { match ->
+                        val name = match.groupValues[1]
+                        check(functions.add(name)) { "Duplicate watchdog function $name in ${file.name}" }
+                    }
+                    appendLine(line)
+                }
+            }
+        }
+        val output = outputDirectory.file("raw/autoskip_watchdog.sh").get().asFile
+        output.parentFile.mkdirs()
+        output.writeText(script)
     }
 }
 
@@ -115,6 +163,9 @@ abstract class GenerateXposedScopeListTask : DefaultTask() {
 }
 
 abstract class VerifyXposedApkTask : DefaultTask() {
+    @get:Input
+    abstract val supportedAbis: SetProperty<String>
+
     @get:InputDirectory
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val apkDirectory: DirectoryProperty
@@ -139,12 +190,15 @@ abstract class VerifyXposedApkTask : DefaultTask() {
         val builtArtifacts = checkNotNull(builtArtifactsLoader.get().load(apkDirectory.get())) {
             "Unable to load APK output metadata from ${apkDirectory.get().asFile}"
         }
-        val apks = builtArtifacts.elements.map { it.path.toFile() }
-        check(apks.isNotEmpty()) {
-            "No APK outputs found for ${builtArtifacts.variantName} in ${apkDirectory.get().asFile}"
+        val allAbis = supportedAbis.get()
+        val apks = builtArtifacts.elements.map { output ->
+            val abi = output.filters.singleOrNull { it.filterType == FilterConfiguration.FilterType.ABI }
+                ?.identifier ?: "universal"
+            abi to output.path.toFile()
         }
-        check(apks.all { it.isFile }) {
-            "APK output metadata references a missing file: ${apks.filterNot { it.isFile }}"
+        val packagedAbis = apks.map { it.first }
+        check(packagedAbis.sorted() == (allAbis + "universal").sorted()) {
+            "Unexpected APK outputs for ${builtArtifacts.variantName}: $packagedAbis"
         }
 
         val expectedJavaInit = javaInitFile.get().asFile.readText(Charsets.UTF_8)
@@ -183,8 +237,23 @@ abstract class VerifyXposedApkTask : DefaultTask() {
             "Xposed staticScope must be false"
         }
 
-        apks.forEach { apk ->
+        apks.forEach { (abi, apk) ->
+            check(apk.isFile) { "APK output metadata references a missing file: $apk" }
             ZipFile(apk).use { zip ->
+                val expectedAbis = if (abi == "universal") allAbis else setOf(abi)
+                val nativeAbis = zip.entries().asSequence()
+                    .map { it.name }
+                    .filter { it.startsWith("lib/") && it.endsWith(".so") }
+                    .map { it.substringAfter('/').substringBefore('/') }
+                    .toSet()
+                check(nativeAbis == expectedAbis) {
+                    "$apk contains native libraries for $nativeAbis, expected $expectedAbis"
+                }
+                expectedAbis.forEach { target ->
+                    check((zip.getEntry("lib/$target/libdexkit.so")?.size ?: 0L) > 0L) {
+                        "$apk is missing DexKit for $target"
+                    }
+                }
                 listOf("AndroidManifest.xml", "resources.arsc").forEach { entryName ->
                     check(zip.getEntry(entryName)?.size?.let { it > 0L } == true) {
                         "$apk is missing required Android package entry $entryName"
@@ -211,6 +280,12 @@ abstract class VerifyXposedApkTask : DefaultTask() {
 
 val xposedMetadataSourceDir = layout.projectDirectory.dir("src/main/resources/META-INF/xposed")
 val xposedScopesFile = layout.projectDirectory.file("src/main/xposed/scopes.txt")
+val generateWatchdog = tasks.register<GenerateWatchdogTask>("generateWatchdog") {
+    sourceDirectory.set(layout.projectDirectory.dir("src/main/watchdog"))
+    outputDirectory.set(layout.buildDirectory.dir("generated/res/generateWatchdog"))
+}
+
+val apkAbis = setOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
 
 android {
     namespace = "com.hujiayucc.hook"
@@ -227,14 +302,14 @@ android {
             enableV1Signing = false
             enableV2Signing = false
             enableV3Signing = true
-            enableV4Signing = true
+            enableV4Signing = false
         }
 
         getByName("debug") {
             enableV1Signing = false
             enableV2Signing = false
             enableV3Signing = true
-            enableV4Signing = true
+            enableV4Signing = false
         }
     }
 
@@ -251,6 +326,16 @@ android {
         buildConfigField("Long", "BUILD_TIME", "${buildTimeMillis}L")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include(*apkAbis.toTypedArray())
+            // Existing update channels and older clients use a single APK URL.
+            isUniversalApk = true
+        }
     }
 
     // Per-app language selection must also work after installing from a bundle.
@@ -287,7 +372,11 @@ android {
         sourceSets.getByName("debug").manifest.srcFile("src/verification/AndroidManifest.xml")
     }
     if (providers.gradleProperty("hostTests").isPresent) {
-        sourceSets.getByName("test").java.srcDir(rootProject.file("verification/android"))
+        sourceSets.getByName("test").apply {
+            val hostTestsDir = rootProject.file("verification/android").path
+            java.directories.add(hostTestsDir)
+            kotlin.directories.add(hostTestsDir)
+        }
         testOptions.unitTests.isIncludeAndroidResources = true
         testOptions.unitTests.all {
             it.maxHeapSize = "1400m"
@@ -310,6 +399,12 @@ androidComponents {
     onVariants(selector().all()) { variant ->
         val variantName = variant.name
         val capitalizedVariantName = variantName.replaceFirstChar { it.uppercase() }
+        variant.sources.res?.addGeneratedSourceDirectory(generateWatchdog, GenerateWatchdogTask::outputDirectory)
+        // The shell fixtures execute the same file as Android resource processing.
+        variant.hostTests.values.forEach { test ->
+            test.sources.resources?.addGeneratedSourceDirectory(generateWatchdog, GenerateWatchdogTask::outputDirectory)
+        }
+
         val generatedResourcesDir = layout.buildDirectory.dir("generated/xposedMetadata/$variantName")
         val generateScopeList = tasks.register<GenerateXposedScopeListTask>(
             "generate${capitalizedVariantName}XposedScopeList"
@@ -324,6 +419,7 @@ androidComponents {
 
         val apkBuiltArtifactsLoader = variant.artifacts.getBuiltArtifactsLoader()
         val verifyApk = tasks.register<VerifyXposedApkTask>("verify${capitalizedVariantName}XposedApk") {
+            supportedAbis.set(apkAbis)
             apkDirectory.set(variant.artifacts.get(SingleArtifact.APK))
             builtArtifactsLoader.set(apkBuiltArtifactsLoader)
             javaInitFile.set(xposedMetadataSourceDir.file("java_init.list"))
@@ -370,7 +466,8 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.json)
     if (providers.gradleProperty("hostTests").isPresent) {
-        testImplementation("org.robolectric:robolectric:4.18")
+        testImplementation(libs.robolectric)
+        testImplementation(libs.okhttp)
     }
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
