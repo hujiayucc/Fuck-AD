@@ -52,7 +52,11 @@ class CloudVaultDeviceTest {
         fun session() = CloudVault(context, api.token, api)
         val password = UUID.randomUUID().toString().toCharArray()
         val first = session()
+        // Only the isolated verification app gets this in-memory, short-lived test grant.
+        val lease = com.hujiayucc.hook.author.access.DeviceAccess::class.java.getDeclaredField("lease").apply { isAccessible = true }
+        val oldLease = lease.get(null)
         try {
+            lease.set(null, com.hujiayucc.hook.author.access.AccessLease(android.os.SystemClock.elapsedRealtime() + 60_000L, true))
             val preview = first.preview(password)
             assertTrue(password.all { it == '\u0000' })
             assertNull(preview.remote)
@@ -79,6 +83,7 @@ class CloudVaultDeviceTest {
             assertFalse(prefs.contains("cloudKey"))
             assertFalse(keys.containsAlias(alias))
         } finally {
+            lease.set(null, oldLease)
             first.disable()
             check(prefs.edit().remove(feature).commit())
         }

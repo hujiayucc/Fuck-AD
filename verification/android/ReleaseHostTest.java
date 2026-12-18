@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.Looper;
 import android.content.SharedPreferences;
+import androidx.room.Room;
 import com.hujiayucc.hook.data.Data;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -31,6 +32,7 @@ public class ReleaseHostTest {
         ReflectionHelpers.setStaticField(AutoSkipRuleStorage.class,"store",null);
         Data.INSTANCE.invalidateRemote();
     }
+    @org.junit.After public void resetAccess() { AccessFixture.clear(); }
     @Test public void newActivitiesOpen() throws Exception {
         for(String page : new String[]{"privacy","backup","subscriptions","app","logs"}) {
             Intent intent=new Intent(c,ControlCenterActivity.class).putExtra("page",page).putExtra("pkg","sample.app");
@@ -43,6 +45,34 @@ public class ReleaseHostTest {
             }
         }
     }
+    @Test public void roomOpensExistingVersionOneLedgerWithoutLosingRows() {
+        String name = "upgrade-ledger.db";
+        // Reproduce the schema and identity written by the Room 2.7.0 generated delegate.
+        try (var db = c.openOrCreateDatabase(name, Context.MODE_PRIVATE, null)) {
+            db.execSQL("CREATE TABLE events (`key` TEXT NOT NULL PRIMARY KEY, time INTEGER NOT NULL, body TEXT NOT NULL)");
+            db.execSQL("CREATE INDEX index_events_time ON events(time)");
+            db.execSQL("CREATE TABLE totals (day INTEGER NOT NULL, app TEXT NOT NULL, kind INTEGER NOT NULL, " +
+                    "count INTEGER NOT NULL, PRIMARY KEY (day, app, kind))");
+            db.execSQL("CREATE TABLE room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT)");
+            db.execSQL("INSERT INTO room_master_table VALUES(42, '8a3db3fe6dd9058c3d2d828e17e8d4b1')");
+            db.execSQL("INSERT INTO events VALUES('event', 100, 'legacy')");
+            db.execSQL("INSERT INTO totals VALUES(1, 'sample.app', 0, 4)");
+            db.setVersion(1);
+        }
+        ActivityLedger ledger = Room.databaseBuilder(c, ActivityLedger.class, name)
+                .allowMainThreadQueries().build();
+        try {
+            ActivityLedger.Queries queries = ledger.queries();
+            assertEquals(java.util.List.of("legacy"), queries.recent(0, 10));
+            assertEquals(4L, queries.total(0));
+            queries.increment(1, "sample.app", 0);
+            assertEquals(5L, queries.total(0));
+        } finally {
+            ledger.close();
+            c.deleteDatabase(name);
+        }
+    }
+
     @Test public void migrateLogRecordCountAndClear() throws Exception {
         ExecutorService e=Executors.newSingleThreadExecutor();
         try {
@@ -69,6 +99,7 @@ public class ReleaseHostTest {
         } finally {e.shutdownNow();}
     }
     @Test public void configRoundTripSnapshotAndCredentialExclusion() throws Exception {
+        AccessFixture.sponsor();
         ConfigVault vault=new ConfigVault(c);
         SharedPreferences prefs=c.getSharedPreferences("config",0);
         prefs.edit().putString("token","DO-NOT-COPY").putBoolean("autoSkipUseRootInput",true)
@@ -94,6 +125,7 @@ public class ReleaseHostTest {
         assertEquals(original,vault.export());
     }
     @Test public void stagedSourceHistoryRollbackAndConcurrentEdits() throws Exception {
+        AccessFixture.sponsor();
         ServerSocket server=new ServerSocket();
         server.bind(new InetSocketAddress("127.0.0.1",0));
         AtomicReference<String> name=new AtomicReference<>("new");

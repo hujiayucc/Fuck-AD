@@ -26,6 +26,7 @@ import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowApplication;
 import org.robolectric.shadows.ShadowBinder;
 import org.robolectric.util.ReflectionHelpers;
 
@@ -77,7 +78,13 @@ public class ModuleCountHostTest {
         assertEquals(context.getPackageManager().resolveContentProvider(
             context.getPackageName() + ".XposedService", 0).processName, info.processName);
         context.getSharedPreferences("config", 0).edit().putString("token", "local-test").commit();
-        assertEquals("local-test", main.call("session", null, null).getString("token"));
+        String process = Application.getProcessName();
+        try {
+            ShadowApplication.setProcessName(context.getPackageName());
+            assertNull(main.call("session", null, null).getString("token"));
+        } finally {
+            ShadowApplication.setProcessName(process);
+        }
         assertFalse(main.call("inScope", APP, null).getBoolean("allowed"));
         ReflectionHelpers.setStaticField(XYApplication.class, "mService", service(false));
         Bundle valid = main.call("inScope", APP, null);

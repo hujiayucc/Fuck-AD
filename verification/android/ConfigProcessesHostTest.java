@@ -40,6 +40,7 @@ public class ConfigProcessesHostTest {
     }
 
     @After public void end() {
+        AccessFixture.clear();
         ShadowBinder.setCallingUid(Process.myUid());
         ShadowApplication.setProcessName(oldProcess);
         ReflectionHelpers.setStaticField(Data.class, "cachedLocalPrefs", null);
@@ -67,6 +68,7 @@ public class ConfigProcessesHostTest {
     }
 
     @Test public void sdkProviderChecksOwnerAndRejectsStaleData() throws Exception {
+        AccessFixture.sponsor();
         SessionProvider provider = Robolectric.setupContentProvider(SessionProvider.class);
         main.edit().putString("token", "test-session").commit();
         Bundle original = provider.call("sdkConfig", null, null);
@@ -100,6 +102,7 @@ public class ConfigProcessesHostTest {
     }
 
     @Test public void backupRoundTripPreservesSdkSettingsAndRollsBackOnConcurrentEdit() throws Exception {
+        AccessFixture.sponsor();
         SessionProvider real = Robolectric.setupContentProvider(SessionProvider.class);
         MainProcess bridge = Robolectric.setupContentProvider(MainProcess.class, context.getPackageName() + ".session");
         bridge.real = real;
