@@ -1,10 +1,19 @@
 package com.hujiayucc.hook.application
 
 import android.app.Application
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.LocaleList
+import com.hujiayucc.hook.author.InstallationSignature
+import com.hujiayucc.hook.author.access.AccessHost
+import com.hujiayucc.hook.author.access.AccessStores
+import com.hujiayucc.hook.author.access.DeviceAccess
+import com.hujiayucc.hook.autoskip.AutoSkipAccessibilityService
+import com.hujiayucc.hook.autoskip.AutoSkipDaemonManager
 import com.hujiayucc.hook.autoskip.AutoSkipRuleStorage
+import com.hujiayucc.hook.data.Data.prefsBridge
+import com.hujiayucc.hook.ui.activity.MainActivity
 import com.hujiayucc.hook.data.Data
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
@@ -12,7 +21,26 @@ import io.github.libxposed.service.XposedService
 import io.github.libxposed.service.XposedServiceHelper
 import java.util.concurrent.CopyOnWriteArraySet
 
-class XYApplication: Application(), XposedServiceHelper.OnServiceListener {
+class XYApplication : Application(), XposedServiceHelper.OnServiceListener, AccessHost {
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        InstallationSignature.enforce(this)
+    }
+
+    override val accountActivity get() = MainActivity::class.java
+
+    override fun accessStores() = AccessStores(prefsBridge, Data.legacyLocal(this))
+
+    override fun onLeaseUpdated() {
+        if (AutoSkipDaemonManager.configFile(this).exists()) {
+            AutoSkipDaemonManager.writeConfig(this, preserveExistingEnabled = true)
+        }
+    }
+
+    override fun onRemoteAccessChanged() {
+        AutoSkipAccessibilityService.onAccessChanged(this)
+    }
+
     companion object {
         @Volatile
         var mService: XposedService? = null
@@ -42,6 +70,7 @@ class XYApplication: Application(), XposedServiceHelper.OnServiceListener {
         com.hujiayucc.hook.ui.dashboard.DashboardSettings.applyTheme(this)
         XposedServiceHelper.registerListener(this)
         handleAppLocales()
+        DeviceAccess.initialize(this)
         if (android.app.Application.getProcessName() == packageName) {
             com.hujiayucc.hook.autoskip.DailySkipWorker.schedule(this)
         }
@@ -74,6 +103,7 @@ class XYApplication: Application(), XposedServiceHelper.OnServiceListener {
         main.post {
             if (mService !== service) Data.invalidateRemote()
             mService = service
+            DeviceAccess.bindStore()
             AutoSkipRuleStorage.onPreferencesChanged()
             notifyServiceStateChanged(service)
         }
@@ -84,6 +114,7 @@ class XYApplication: Application(), XposedServiceHelper.OnServiceListener {
             if (mService !== service) return@post
             mService = null
             Data.invalidateRemote()
+            DeviceAccess.bindStore()
             AutoSkipRuleStorage.onPreferencesChanged()
             notifyServiceStateChanged(null)
         }

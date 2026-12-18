@@ -1,5 +1,7 @@
 package com.hujiayucc.hook.autoskip
 
+import com.hujiayucc.hook.author.access.DeviceAccess
+
 import androidx.core.content.edit
 import android.content.Context
 import com.hujiayucc.hook.R
@@ -25,19 +27,19 @@ internal fun describeUpdate(context: Context, update: AutoSkipRuleRepository.Pre
 internal fun ControlCenterActivity.renderSubscriptions() {
     val prefs = featurePrefs()
     val repository = AutoSkipRuleRepository(this)
-    toggle(getString(R.string.skip_extra_subscription_simulate),SkipPolicy.dry(this)) {
+    toggle(getString(R.string.skip_extra_subscription_simulate),SkipPolicy.dry(this), mayDisable = true) {
         prefs.edit { putBoolean("dry", it) }
         SkipPolicy.latestPreview = ""
         SkipPolicy.changed()
         refresh()
     }
-    if (SkipPolicy.dry(this)) {
+    if (DeviceAccess.allowed && SkipPolicy.dry(this)) {
         label(SkipPolicy.latestPreview.ifBlank {
             getString(R.string.skip_extra_subscription_simulation_help)
         })
-        action(getString(R.string.skip_extra_subscription_refresh_preview)) { refresh() }
+        lockedAction(getString(R.string.skip_extra_subscription_refresh_preview)) { refresh() }
     }
-    action(getString(R.string.skip_extra_subscription_check_conflicts)) {
+    lockedAction(getString(R.string.skip_extra_subscription_check_conflicts)) {
         work({ repository.detectConflicts() }) { issues ->
             MaterialAlertDialogBuilder(this).setTitle(getString(R.string.skip_extra_subscription_possible_conflicts, issues.size))
                 .setMessage(issues.take(100).joinToString("\n").ifBlank { getString(R.string.skip_extra_subscription_no_conflicts) })
@@ -65,7 +67,7 @@ internal fun ControlCenterActivity.renderSubscriptions() {
         if (rows.none { it.first.url == OFFICIAL_URL }) {
             if (BuildConfig.RULE_PUBLIC_KEY.isBlank()) {
                 label(getString(R.string.skip_extra_subscription_key_missing))
-            } else action(getString(R.string.skip_extra_subscription_add_official)) {
+            } else lockedAction(getString(R.string.skip_extra_subscription_add_official)) {
                 work({ repository.addSource(OFFICIAL_URL) }) { refresh() }
             }
         }
@@ -79,15 +81,15 @@ internal fun ControlCenterActivity.renderSubscriptions() {
             if (time > 0L) label(if (prefs.getBoolean("ok:$id",false))
                 getString(R.string.skip_extra_subscription_update_success, date.format(Date(time))) else getString(R.string.skip_extra_subscription_update_failed, date.format(Date(time))))
             if (source.enabled) {
-                action(getString(R.string.skip_extra_subscription_check_preview)) { preview(id) }
-                toggle(getString(R.string.skip_extra_subscription_daily),prefs.getBoolean("auto:$id",false)) {
+                lockedAction(getString(R.string.skip_extra_subscription_check_preview)) { preview(id) }
+                toggle(getString(R.string.skip_extra_subscription_daily),prefs.getBoolean("auto:$id",false), mayDisable = true) {
                     prefs.edit { putBoolean("auto:$id", it) }
                 }
                 toggle(getString(R.string.skip_extra_subscription_wifi),prefs.getBoolean("wifi:$id",true)) {
                     prefs.edit { putBoolean("wifi:$id", it) }
                 }
             }
-            if (versions.isNotEmpty()) action(getString(R.string.skip_extra_subscription_rollback, versions.size)) {
+            if (versions.isNotEmpty()) lockedAction(getString(R.string.skip_extra_subscription_rollback, versions.size)) {
                 val times = versions.map { date.format(Date(it)) }.toTypedArray()
                 MaterialAlertDialogBuilder(this).setItems(times) { _,index ->
                     confirm(getString(R.string.skip_extra_subscription_confirm_rollback) + "\n" + times[index]) {

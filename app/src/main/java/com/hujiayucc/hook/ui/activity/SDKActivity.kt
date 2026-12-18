@@ -1,5 +1,7 @@
 package com.hujiayucc.hook.ui.activity
 
+import com.hujiayucc.hook.author.access.observeAccess
+
 import android.annotation.SuppressLint
 import android.os.Bundle
 import android.view.Menu
@@ -58,6 +60,7 @@ class SDKActivity : BaseActivity<ActivitySdkBinding>() {
         adapter = AppListAdapter2(emptyList())
 
         listView.adapter = adapter
+        observeAccess { adapter.notifyDataSetChanged() }
         hideListView()
         registerShizukuListeners()
         ensurePermissionAndLoadSdkItems()

@@ -1,5 +1,8 @@
 package com.hujiayucc.hook.ui.adapter
 
+import com.hujiayucc.hook.author.R as AuthorR
+import com.hujiayucc.hook.author.access.AccessUi
+
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.view.LayoutInflater
@@ -116,11 +119,15 @@ class AppListAdapter2(private var appList: List<Item2>) : BaseAdapter(), Filtera
         rule.sdkIds.forEach { sdkId ->
             val sdkName = SdkHookerConfig.sdkNames[sdkId] ?: sdkId
             val checkBox = CheckBox(context).apply {
-                text = sdkName
+                text = if (com.hujiayucc.hook.author.access.DeviceAccess.allowed) sdkName else context.getString(AuthorR.string.access_locked_format, sdkName)
                 isChecked = SdkHookerConfig.isEnabled(context.prefsBridge, rule.packageName, sdkId)
                 setOnClickListener { view ->
                     val enabled = (view as CheckBox).isChecked
-                    SdkHookerConfig.setEnabled(context.prefsBridge, rule.packageName, sdkId, enabled)
+                    if (AccessUi.require(context)) {
+                        SdkHookerConfig.setEnabled(context.prefsBridge, rule.packageName, sdkId, enabled)
+                    } else {
+                        isChecked = SdkHookerConfig.isEnabled(context.prefsBridge, rule.packageName, sdkId)
+                    }
                 }
             }
             container.addView(

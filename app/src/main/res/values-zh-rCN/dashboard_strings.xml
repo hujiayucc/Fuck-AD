@@ -45,6 +45,7 @@
     <string name="dashboard_unsupported">未适配</string>
     <string name="dashboard_missing">未安装</string>
     <string name="dashboard_app_version">已安装 %1$s · 适配版本 %2$s</string>
+    <string name="dashboard_tested_version">适配版本 %1$s</string>
     <string name="dashboard_common_version">通用</string>
     <string name="dashboard_empty">暂无记录</string>
     <string name="dashboard_app_details">应用详情</string>
@@ -57,13 +58,6 @@
     <string name="dashboard_submitted">提交成功</string>
     <string name="dashboard_subscriptions">订阅管理</string>
     <string name="dashboard_rules_summary">%1$d 条规则 · %2$d 个订阅</string>
-    <string name="dashboard_signin">登录</string>
-    <string name="dashboard_signout">退出登录</string>
-    <string name="dashboard_account_status">账户与权益</string>
-    <string name="dashboard_account_paid">赞助账户</string>
-    <string name="dashboard_account_trial">普通账户</string>
-    <string name="dashboard_devices">绑定设备</string>
-    <string name="dashboard_logins">登录记录</string>
     <string name="dashboard_requests">适配申请</string>
     <string name="dashboard_requests_mine">我的申请</string>
     <string name="dashboard_requests_popular">需求排行</string>
@@ -78,7 +72,6 @@
     </plurals>
     <string name="dashboard_messages">消息</string>
     <string name="dashboard_message_unread">未读 · %1$s</string>
-    <string name="dashboard_email_preference">申请邮件通知</string>
     <string name="dashboard_settings">设置</string>
     <string name="dashboard_privacy">隐私</string>
     <string name="dashboard_backup">备份与同步</string>
@@ -95,9 +88,7 @@
     <string name="dashboard_download_verify">下载并校验</string>
     <string name="dashboard_saved_apk">APK 已保存</string>
     <string name="dashboard_invalid_package">下载的 APK 未通过校验</string>
-    <string name="dashboard_incompatible_cert">发布包证书与已安装版本不兼容</string>
     <string name="dashboard_service_unavailable">在线功能暂不可用</string>
-    <string name="dashboard_login_required">请登录后使用此功能</string>
     <string name="dashboard_failure">操作失败，请稍后重试。</string>
     <string name="dashboard_telemetry">共享匿名客户端版本</string>
     <string name="dashboard_telemetry_info">仅发送模块版本号，可随时关闭。</string>
@@ -107,22 +98,12 @@
     <string name="dashboard_visibility">应用发现权限</string>
     <string name="dashboard_load_more">加载更多</string>
     <string name="dashboard_loading">加载中…</string>
-    <string name="dashboard_unknown">未知</string>
-    <string name="dashboard_device_quota">已绑定 %1$d / %2$d 台设备</string>
-    <string name="dashboard_trial_end">试用到期 %1$s</string>
-    <string name="dashboard_remove_device">解绑设备</string>
-    <string name="dashboard_remove_device_prompt">解除 %1$s 与此账户的绑定？</string>
-    <string name="dashboard_device_removed">设备已解绑</string>
-    <string name="dashboard_login_app">Android</string>
-    <string name="dashboard_login_web">网站</string>
     <string name="dashboard_already_requested">该应用版本已有适配申请。</string>
     <string name="dashboard_required">必填</string>
     <string name="dashboard_mark_read">标记已读</string>
     <plurals name="dashboard_unread_count">
         <item quantity="other">%1$d 条未读适配消息</item>
     </plurals>
-    <string name="dashboard_option_off">关闭</string>
-    <string name="dashboard_option_on">开启</string>
     <string name="dashboard_saved">已保存</string>
     <string name="dashboard_module_rank">Xposed / SDK 拦截排行</string>
     <string name="dashboard_local_data">本地记录和统计</string>
@@ -169,5 +150,4 @@
     </plurals>
     <string name="dashboard_retention_title">详细日志保留期</string>
     <string name="dashboard_rule_sources">此应用的规则来源</string>
-    <string name="dashboard_sync_forbidden">当前账户无权执行此操作。</string>
 </resources>

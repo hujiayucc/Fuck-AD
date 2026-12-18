@@ -1,5 +1,10 @@
 package com.hujiayucc.hook.autoskip
 
+import com.hujiayucc.hook.author.R as AuthorR
+import com.hujiayucc.hook.author.access.DeviceAccess
+import com.hujiayucc.hook.author.access.AccessUi
+import com.hujiayucc.hook.author.access.observeAccess
+
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
@@ -70,7 +75,7 @@ class ControlCenterActivity : BaseActivity<View>() {
         setContentView(root)
         setSupportActionBar(toolbar)
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
-        refresh()
+        observeAccess { refresh() }
     }
 
     override fun onSupportNavigateUp(): Boolean {
@@ -96,12 +101,24 @@ class ControlCenterActivity : BaseActivity<View>() {
 
     internal fun action(title: String, click: () -> Unit) { body.action(title, click) }
 
-    internal fun toggle(title: String, checked: Boolean, change: (Boolean) -> Unit) {
+    internal fun lockedAction(title: String, cloud: Boolean = false, click: () -> Unit) {
+        val label = if (AccessUi.permitted(cloud)) title else getString(AuthorR.string.access_locked_format, title)
+        body.action(label) { if (AccessUi.require(this, cloud)) click() }
+    }
+
+    internal fun toggle(
+        title: String, checked: Boolean, restricted: Boolean = true, mayDisable: Boolean = false,
+        change: (Boolean) -> Unit
+    ) {
         body.addView(MaterialSwitch(this).apply {
             text = title
             isChecked = checked
             minHeight = dp(48)
-            setOnCheckedChangeListener { _, enabled -> change(enabled) }
+            AccessUi.mark(this, restricted && !DeviceAccess.allowed)
+            setOnCheckedChangeListener { _, enabled ->
+                if (!restricted || (mayDisable && !enabled) || AccessUi.require(context)) change(enabled)
+                else isChecked = checked
+            }
         })
     }
 
@@ -121,9 +138,9 @@ class ControlCenterActivity : BaseActivity<View>() {
                     if (isDestroyed || isFinishing || started != generation) return@post
                     result.onSuccess(done).onFailure { error ->
                         val message = if (error is DashboardHttpException) when (error.status) {
-                            401 -> R.string.dashboard_login_required
+                            401 -> AuthorR.string.dashboard_login_required
                             404, 405, 501, 503 -> R.string.dashboard_service_unavailable
-                            403 -> R.string.dashboard_sync_forbidden
+                            403 -> AuthorR.string.dashboard_sync_forbidden
                             else -> R.string.dashboard_failure
                         } else R.string.dashboard_failure
                         notify(message)
@@ -295,7 +312,8 @@ class ControlCenterActivity : BaseActivity<View>() {
                     .putExtra("packageName", entry.packageName)
                     .putExtra("ruleId", entry.ruleId))
             }
-            action(R.string.dashboard_disable_rule) {
+            action(AccessUi.lockedLabel(this@ControlCenterActivity, R.string.dashboard_disable_rule)) {
+                if (!AccessUi.require(this@ControlCenterActivity)) return@action
                 confirm(getString(R.string.dashboard_disable_rule_confirm)) {
                     work(block = {
                         AutoSkipSettings.setRuleEnabled(applicationContext, entry.ruleId, false)
@@ -303,7 +321,8 @@ class ControlCenterActivity : BaseActivity<View>() {
                     }) { notify(R.string.dashboard_saved) }
                 }
             }
-            action(R.string.dashboard_exclude_app_rule) {
+            action(AccessUi.lockedLabel(this@ControlCenterActivity, R.string.dashboard_exclude_app_rule)) {
+                if (!AccessUi.require(this@ControlCenterActivity)) return@action
                 changeFeature {
                     val key = "except:${entry.packageName}"
                     putStringSet(key, featurePrefs().getStringSet(key, emptySet()).orEmpty() + entry.ruleId)
@@ -350,13 +369,13 @@ class ControlCenterActivity : BaseActivity<View>() {
                 repo.rules().filter { it.packageName == pkg || it.packageName == "*" }
             )
         }) { config ->
-            toggle(getString(R.string.auto_skip_enable), config.global) { value ->
+            toggle(getString(R.string.auto_skip_enable), config.global, mayDisable = true) { value ->
                 work(block = {
                     AutoSkipSettings.setEnabled(applicationContext, value)
                     SkipPolicy.changed()
                 }) { refresh() }
             }
-            action(getString(R.string.dashboard_current_mode,
+            lockedAction(getString(R.string.dashboard_current_mode,
                 getString(if (config.mode == AutoSkipAppMode.WHITELIST) R.string.auto_skip_whitelist_mode else R.string.auto_skip_blacklist_mode))) {
                 val modes = AutoSkipAppMode.entries
                 choices(R.string.auto_skip_app_mode, modes.map {
@@ -385,8 +404,8 @@ class ControlCenterActivity : BaseActivity<View>() {
                 R.string.dashboard_paused_until, if (config.until == Long.MAX_VALUE) getString(R.string.dashboard_pause_manual)
                 else format.format(Date(config.until))
             ))
-            action(R.string.dashboard_pause) { pauseApp(pkg) }
-            action(getString(R.string.dashboard_cooldown, config.cooldown)) { editCooldown(pkg, config.cooldown) }
+            lockedAction(getString(R.string.dashboard_pause)) { pauseApp(pkg) }
+            lockedAction(getString(R.string.dashboard_cooldown, config.cooldown)) { editCooldown(pkg, config.cooldown) }
             label(getString(R.string.dashboard_rule_sources))
             config.sources.forEach { (source, enabled) ->
                 val text = when (source) {
@@ -398,7 +417,7 @@ class ControlCenterActivity : BaseActivity<View>() {
                     changeFeature { putBoolean("source:$pkg:${source.name}", value) }
                 }
             }
-            action(getString(R.string.dashboard_exception_count, config.exceptions.size)) { editExceptions(config) }
+            lockedAction(getString(R.string.dashboard_exception_count, config.exceptions.size)) { editExceptions(config) }
         }
     }
 
@@ -469,11 +488,11 @@ class ControlCenterActivity : BaseActivity<View>() {
             val prefs = featurePrefs()
             Triple(prefs.getBoolean("stats", true), prefs.getBoolean("logs", true), prefs.getInt("days", 7))
         }) { (statsEnabled, logsEnabled, days) ->
-            toggle(getString(R.string.dashboard_local_stats), statsEnabled) {
-                changeFeature { putBoolean("stats", it) }
+            toggle(getString(R.string.dashboard_local_stats), statsEnabled, restricted = false) {
+                changeFeature(restricted = false) { putBoolean("stats", it) }
             }
-            toggle(getString(R.string.dashboard_log_details), logsEnabled) {
-                changeFeature { putBoolean("logs", it) }
+            toggle(getString(R.string.dashboard_log_details), logsEnabled, restricted = false) {
+                changeFeature(restricted = false) { putBoolean("logs", it) }
             }
             val values = listOf(1, 3, 7, 14, 30, 90)
             action(resources.getQuantityString(R.plurals.dashboard_retention, days, days)) {
@@ -509,8 +528,10 @@ class ControlCenterActivity : BaseActivity<View>() {
             }.setNegativeButton(R.string.cancel, null).show()
     }
 
-    private fun changeFeature(change: android.content.SharedPreferences.Editor.() -> Unit) {
+    private fun changeFeature(restricted: Boolean = true, change: android.content.SharedPreferences.Editor.() -> Unit) {
+        if (restricted && !AccessUi.require(this)) return
         work(block = {
+            check(!restricted || DeviceAccess.allowed)
             check(featurePrefs().edit().apply(change).commit())
             SkipPolicy.changed()
         }) { refresh() }

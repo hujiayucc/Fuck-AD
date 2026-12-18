@@ -1,11 +1,15 @@
 package com.hujiayucc.hook.ui.activity
 
+import com.hujiayucc.hook.author.access.AccessUi
+import com.hujiayucc.hook.author.access.observeAccess
+
+import com.hujiayucc.hook.author.access.DeviceAccess
+
 import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.IntentFilter
-import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -19,9 +23,13 @@ import android.util.Log
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
+import androidx.core.view.updatePadding
 import androidx.core.widget.doAfterTextChanged
 import android.widget.Toast
 import androidx.appcompat.content.res.AppCompatResources
@@ -31,8 +39,9 @@ import androidx.core.net.toUri
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.hujiayucc.hook.BuildConfig
 import com.hujiayucc.hook.R
-import com.hujiayucc.hook.author.Author
-import com.hujiayucc.hook.author.DeviceIdentity
+import com.hujiayucc.hook.author.R as AuthorR
+import com.hujiayucc.hook.author.access.AccountController
+import com.hujiayucc.hook.author.access.AccountHost
 import com.hujiayucc.hook.autoskip.AutoSkipAccessibilityService
 import com.hujiayucc.hook.autoskip.FeatureHub
 import com.hujiayucc.hook.data.Data.prefsBridge
@@ -65,11 +74,23 @@ import org.json.JSONObject
 import java.text.DateFormat
 import java.util.*
 
-class MainActivity : BaseActivity<ActivityMainBinding>() {
+class MainActivity : BaseActivity<ActivityMainBinding>(), AccountHost {
     private lateinit var binding: ActivityMainBinding
     private val disposables = CompositeDisposable()
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var author: Author? = null
+    private val account = AccountController(
+        this, ::forgetCloud,
+        onAccountChanged = { signedOut ->
+            if (signedOut) {
+                signedIn = false
+                unread = 0
+                renderAccount()
+            }
+            online.clearNotification(reset = true)
+            refreshAccount(force = true)
+        },
+        onFailure = { dashboardToast(R.string.dashboard_failure) }
+    )
     private lateinit var appListAdapter: DashboardApps
     private lateinit var panels: DashboardPanels
     private lateinit var online: DashboardOnline
@@ -85,7 +106,7 @@ class MainActivity : BaseActivity<ActivityMainBinding>() {
     private var refreshOnlineInProgress = false
     private var refreshOnlineAgain = false
     private var lastOnlineRefresh = 0L
-    private var observedCredentialStore: CredentialStore? = null
+
     private var snapshot: JSONObject? = null
     private var summaryPending = false
     private var registeredPackagesReceiver = false
@@ -125,7 +146,6 @@ class MainActivity : BaseActivity<ActivityMainBinding>() {
             }
         }
     }
-    private var identityResolutionStarted = false
     private var appListLoading = false
     private var autoGrantInProgress = false
     private var notificationPermissionRequestInProgress = false
@@ -146,7 +166,9 @@ class MainActivity : BaseActivity<ActivityMainBinding>() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         binding = ActivityMainBinding.inflate(layoutInflater)
+        applyDashboardInsets()
         setContentView(binding.root)
         nightMode = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
         api = DashboardApi(this)
@@ -161,6 +183,13 @@ class MainActivity : BaseActivity<ActivityMainBinding>() {
             binding.dashboardAppEmpty.isVisible = empty
         }
         initializeUI()
+        observeAccess {
+            panels.renderHome(binding.dashboardHomeContent, snapshot)
+            panels.renderRules(binding.dashboardRulesContent, snapshot)
+            appListAdapter.notifyDataSetChanged()
+            renderAccount()
+            refreshAccount(force = true)
+        }
         val startTab = savedInstanceState?.getInt(KEY_DASHBOARD_TAB, R.id.dashboard_tab_home) ?: R.id.dashboard_tab_home
         binding.dashboardNavigation.selectedItemId = startTab
         showTab(startTab)
@@ -187,34 +216,6 @@ class MainActivity : BaseActivity<ActivityMainBinding>() {
         refreshStatus()
     }
 
-    private fun initializeAuthor() {
-        if (identityResolutionStarted) return
-
-        identityResolutionStarted = true
-        resolveDeviceIdentity()
-    }
-
-    private fun resolveDeviceIdentity() {
-        val startingService = service
-        disposables.add(Observable.fromCallable {
-            val identity = runCatching { DeviceIdentity.resolve(applicationContext) }
-                .getOrElse { DeviceIdentity.fallback(applicationContext) }
-            Triple(identity.id, prefsBridge, api.rejectedCurrentToken())
-        }.subscribeOn(Schedulers.io()).observeOn(AndroidSchedulers.mainThread()).subscribe({ (id, prefs, rejected) ->
-            identityResolutionStarted = false
-            if (isFinishing || isDestroyed || author != null) return@subscribe
-            if (service !== startingService) {
-                initializeAuthor()
-                return@subscribe
-            }
-            author = createAuthor(prefs, id).also { if (rejected) it.logout() }
-            refreshAccount(force = true)
-        }, {
-            identityResolutionStarted = false
-            dashboardToast(R.string.dashboard_failure)
-        }))
-    }
-
     private fun refreshStatus() {
         val currentService = service
         if (currentService == null) {
@@ -223,6 +224,36 @@ class MainActivity : BaseActivity<ActivityMainBinding>() {
             binding.mainStatus.setText(R.string.not_active)
         } else {
             updateFrameworkStatus(currentService.frameworkName, currentService.apiVersion)
+        }
+    }
+
+    private fun applyDashboardInsets() = with(binding) {
+        appBar.backdrop = dashboardBody
+        dashboardNavigation.backdrop = dashboardBody
+        appBar.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
+            val reserve = bottom - top
+            dashboardHome.updatePadding(top = reserve)
+            dashboardRules.updatePadding(top = reserve)
+            dashboardAccount.updatePadding(top = reserve)
+            dashboardApps.updatePadding(top = reserve)
+        }
+        val bottomGap = dashboardNavigation.paddingBottom
+        val listGap = appList.paddingBottom
+        dashboardNavigation.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
+            // Let rows scroll behind the floating bar, with enough space to reveal the last one.
+            val reserve = bottom - top
+            dashboardHome.updatePadding(bottom = reserve)
+            dashboardRules.updatePadding(bottom = reserve)
+            dashboardAccount.updatePadding(bottom = reserve)
+            appList.updatePadding(bottom = reserve + listGap)
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(root) { root, insets ->
+            val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            root.setPadding(safe.left, safe.top, safe.right, imeBottom)
+            dashboardNavigation.updatePadding(bottom = bottomGap + (safe.bottom - imeBottom).coerceAtLeast(0))
+            // 避免 Material 底栏再次叠加系统边距。
+            WindowInsetsCompat.CONSUMED
         }
     }
 
@@ -239,6 +270,8 @@ class MainActivity : BaseActivity<ActivityMainBinding>() {
             dashboardAppSearch.doAfterTextChanged(appListAdapter::search)
             dashboardNavigation.setOnItemSelectedListener { item ->
                 showTab(item.itemId)
+                // The selection pill is painted by the bar itself, outside Material's item views.
+                dashboardNavigation.invalidate()
                 true
             }
             val filterButton = com.google.android.material.button.MaterialButton(
@@ -415,19 +448,21 @@ class MainActivity : BaseActivity<ActivityMainBinding>() {
         mainHandler.removeCallbacksAndMessages(null)
         appListAdapter.close()
         if (!isChangingConfigurations) verifiedApk?.let(::deleteCachedApk)
-        author?.close()
+        account.close()
         disposables.clear()
         super.onDestroy()
     }
 
     override fun onResume() {
         super.onResume()
+        account.resume()
         refreshAutoSkipNotificationIfNeeded()
         if (currentTab == R.id.dashboard_tab_apps) loadAppList()
         dashboardReportVersion()
     }
 
     private fun refreshAutoSkipNotificationIfNeeded() {
+        if (!DeviceAccess.allowed) return
         val accessibilityEnabled = isAutoSkipAccessibilityServiceEnabled()
         if (!accessibilityEnabled && snapshot?.optBoolean("enabled") != true) return
         if (!requestAutoSkipNotificationPermissionIfNeeded()) return
@@ -585,20 +620,11 @@ class MainActivity : BaseActivity<ActivityMainBinding>() {
     }
 
     override fun onServiceStateChanged(service: XposedService?) {
-        val serviceChanged = this.service !== service
+
         super.onServiceStateChanged(service)
         if (::appListAdapter.isInitialized) appListAdapter.refreshScope()
         if (!::binding.isInitialized || isFinishing || isDestroyed) return
-        val activeAuthor = author
-        if (serviceChanged && activeAuthor != null) {
-            activeAuthor.close()
-            author = null
-            dashboardOperation(work = { prefsBridge }) { current ->
-                if (this.service === service && author == null) {
-                    author = createAuthor(current, activeAuthor.deviceId)
-                }
-            }
-        }
+
         refreshStatus()
         refreshAccount(force = true)
     }
@@ -626,6 +652,7 @@ class MainActivity : BaseActivity<ActivityMainBinding>() {
 
     private fun handleDashboardIntent(intent: Intent) {
         when (intent.action) {
+            AccessUi.ACCOUNT -> binding.dashboardNavigation.selectedItemId = R.id.dashboard_tab_profile
             ACTION_OPEN_FEEDBACK -> {
                 val packageName = intent.getStringExtra("packageName").orEmpty()
                 online.feedback(packageName, intent.getStringExtra("ruleId"))
@@ -710,46 +737,14 @@ class MainActivity : BaseActivity<ActivityMainBinding>() {
         startActivity(Intent(this, SDKActivity::class.java))
     }
 
-    private fun createAuthor(prefs: SharedPreferences, deviceId: String) = Author(
-        this, prefs, deviceId,
-        beforeSessionChange = ::forgetCloud,
-        onSessionChanged = {
-            online.clearNotification(reset = true)
-            refreshAccount(force = true)
-        }
-    )
-
     private fun forgetCloud() {
-        contentResolver.call(FeatureHub.bridge, "forgetCloud", null, null)
+        runCatching { contentResolver.call(FeatureHub.bridge, "forgetCloud", null, null) }
+            .onFailure { Log.w(TAG, "Cloud session cleanup failed") }
     }
 
-    internal fun dashboardSignIn() {
-        val activeAuthor = author
-        if (activeAuthor == null) {
-            initializeAuthor()
-        } else if (!signedIn) {
-            activeAuthor.logout()
-        }
-    }
+    override fun dashboardSignIn() = account.signIn(signedIn)
 
-    internal fun dashboardSignOut() {
-        val initialStore = author?.prefs
-        author?.close()
-        author = null
-        dashboardOperation(work = {
-            val currentStore = prefsBridge
-            Author.clearSession(currentStore, ::forgetCloud)
-            if (initialStore != null && initialStore !== currentStore) {
-                Author.clearSession(initialStore, ::forgetCloud)
-            }
-        }) {
-            signedIn = false
-            unread = 0
-            online.clearNotification(reset = true)
-            renderAccount()
-            refreshAccount(force = true)
-        }
-    }
+    internal fun dashboardSignOut() = account.signOut()
 
     internal fun dashboardRequestNotifications() {
         if (Build.VERSION.SDK_INT >= 33 && !canPostAutoSkipNotification()) {
@@ -774,13 +769,7 @@ class MainActivity : BaseActivity<ActivityMainBinding>() {
             android.os.SystemClock.elapsedRealtime() - lastOnlineRefresh < 30_000L) return
         refreshOnlineInProgress = true
         disposables.add(Observable.fromCallable {
-            val current = prefsBridge
-            val currentToken = api.token
-            val previous = observedCredentialStore
-            observedCredentialStore = CredentialStore(current, currentToken)
-            if (previous != null && previous.preferences !== current && previous.token != null &&
-                previous.token != currentToken
-            ) runCatching(::forgetCloud)
+
             val available = runCatching { api.supported() }.getOrNull()
             val latest = if (available == true && api.token != null) {
                 runCatching { online.fetchUnread() }.getOrNull()
@@ -838,7 +827,7 @@ class MainActivity : BaseActivity<ActivityMainBinding>() {
         dashboardOperation(work = { UpdateCheck(updates.latest(channel)) }) { result ->
             val release = result.release
             if (release == null) {
-                dashboardToast(com.hujiayucc.hook.author.R.string.already_latest_version)
+                dashboardToast(AuthorR.string.already_latest_version)
             } else {
                 MaterialAlertDialogBuilder(this)
                     .setTitle(getString(R.string.dashboard_find_update, release.versionName, release.versionCode))
@@ -887,7 +876,7 @@ class MainActivity : BaseActivity<ActivityMainBinding>() {
     private fun showDashboardError(error: Throwable) {
         val message = when (error) {
             is DashboardHttpException -> when (error.status) {
-                401 -> R.string.dashboard_login_required
+                401 -> AuthorR.string.dashboard_login_required
                 404, 405, 501, 503 -> R.string.dashboard_service_unavailable
                 else -> R.string.dashboard_failure
             }
@@ -900,7 +889,7 @@ class MainActivity : BaseActivity<ActivityMainBinding>() {
 
     private data class UpdateCheck(val release: DashboardRelease?)
 
-    private class CredentialStore(val preferences: SharedPreferences, val token: String?)
+
 
     companion object {
         const val TAG = "MainActivity"
@@ -911,7 +900,7 @@ class MainActivity : BaseActivity<ActivityMainBinding>() {
         private const val DASHBOARD_REFRESH_MS = 10_000L
         private const val KEY_DASHBOARD_TAB = "dashboard_tab"
         private const val KEY_VERIFIED_APK = "verified_apk"
-        private val dashboardActions = setOf(ACTION_OPEN_FEEDBACK, ACTION_OPEN_MESSAGES, ACTION_OPEN_UPDATES, ACTION_OPEN_PRIVACY)
+        private val dashboardActions = setOf(AccessUi.ACCOUNT, ACTION_OPEN_FEEDBACK, ACTION_OPEN_MESSAGES, ACTION_OPEN_UPDATES, ACTION_OPEN_PRIVACY)
         private val dashboardTabs = setOf(R.id.dashboard_tab_home, R.id.dashboard_tab_apps, R.id.dashboard_tab_rules, R.id.dashboard_tab_profile)
         private const val LANGUAGE_PREF_KEY = "language"
         private const val REQUEST_AUTO_SKIP_POST_NOTIFICATIONS = 2603

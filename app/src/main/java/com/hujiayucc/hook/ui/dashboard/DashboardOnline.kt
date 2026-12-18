@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.text.InputType
+import android.view.View
 import android.widget.EditText
 import android.widget.LinearLayout
 import androidx.core.app.NotificationCompat
@@ -16,64 +17,19 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.hujiayucc.hook.R
+import com.hujiayucc.hook.author.access.AccountUi
+import com.hujiayucc.hook.author.access.AuthorizedClient
 import com.hujiayucc.hook.ui.activity.MainActivity
 import org.json.JSONObject
 import java.text.DateFormat
 import java.util.Date
 
-internal class DashboardOnline(private val host: MainActivity, private val api: DashboardApi) {
+internal class DashboardOnline(private val host: MainActivity, private val api: DashboardApi) : AccountUi.Host {
+    val accountUi = AccountUi(this, ::session)
+    override val context: Context get() = host
+
     private val prefs get() = DashboardSettings.preferences(host)
     private val dates = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
-
-    fun account() = host.dashboardOperation(work = {
-        val session = session()
-        session to session.request("GET", "/v5/account")
-    }) { (session, reply) ->
-        val subscribed = reply.optBoolean("emailNotifications")
-        val email = reply.optString("email")
-        showContent(R.string.dashboard_account_status) {
-            text(email, prominent = true)
-            text(host.getString(if (reply.optBoolean("paid")) R.string.dashboard_account_paid else R.string.dashboard_account_trial))
-            text(host.getString(R.string.dashboard_device_quota, reply.optInt("deviceCount"), reply.optInt("deviceLimit")))
-            val trialEnd = reply.optLong("trialExpiresAt")
-            if (trialEnd > 0) text(host.getString(R.string.dashboard_trial_end, formatDate(trialEnd)))
-            action(R.string.dashboard_devices) { devices(session) }
-            action(R.string.dashboard_logins) { logins(session) }
-            action(R.string.dashboard_email_preference) { emailNotifications(session, subscribed) }
-        }
-    }
-
-    private fun devices(session: DashboardApi) = list(R.string.dashboard_devices, "/v5/account/devices", session) { device, account ->
-        val row = this
-        val name = device.optString("name").ifBlank { host.getString(R.string.dashboard_unknown) }
-        text(name, prominent = true)
-        val remove = action(R.string.dashboard_remove_device) {}
-        remove.setOnClickListener {
-            MaterialAlertDialogBuilder(host)
-                .setTitle(R.string.dashboard_remove_device)
-                .setMessage(host.getString(R.string.dashboard_remove_device_prompt, name))
-                .setNegativeButton(R.string.cancel, null)
-                .setPositiveButton(R.string.dashboard_remove_device) { _, _ ->
-                    host.dashboardOperation(remove, work = {
-                        account.request("POST", "/v5/account/unbind", JSONObject().put("deviceId", device.getString("id")))
-                    }) {
-                        (row.parent as? LinearLayout)?.removeView(row)
-                        host.dashboardToast(R.string.dashboard_device_removed)
-                        host.dashboardMessagesUpdated()
-                    }
-                }.show()
-        }
-    }
-
-    private fun logins(session: DashboardApi) = list(R.string.dashboard_logins, "/v5/account/logins", session) { login, _ ->
-        val name = when (login.optString("channel")) {
-            "web" -> host.getString(R.string.dashboard_login_web)
-            "author", "android" -> host.getString(R.string.dashboard_login_app)
-            else -> host.getString(R.string.dashboard_unknown)
-        }
-        text(name, prominent = true)
-        text(formatDate(login.optLong("createdAt")))
-    }
 
     fun chooseRequests() {
         val choices = intArrayOf(R.string.dashboard_requests_mine, R.string.dashboard_requests_popular)
@@ -236,28 +192,46 @@ internal class DashboardOnline(private val host: MainActivity, private val api: 
         prefs.edit { putLong("last_notification", newest) }
     }
 
-    private fun emailNotifications(session: DashboardApi, enabled: Boolean) {
-        val options = intArrayOf(R.string.dashboard_option_off, R.string.dashboard_option_on)
-        MaterialAlertDialogBuilder(host).setTitle(R.string.dashboard_email_preference)
-            .setSingleChoiceItems(options.map(host::getString).toTypedArray(), if (enabled) 1 else 0) { dialog, index ->
-                dialog.dismiss()
-                host.dashboardOperation(work = {
-                    session.request("POST", "/v5/messages/preferences", JSONObject().put("emailNotifications", index == 1))
-                }) { host.dashboardToast(R.string.dashboard_saved) }
-            }.setNegativeButton(R.string.cancel, null).show()
-    }
+    override fun <T : Any> operation(button: View?, work: () -> T, complete: (T) -> Unit) =
+        host.dashboardOperation(button, work, complete)
+
+    override fun showList(
+        title: Int,
+        client: AuthorizedClient,
+        loadPage: (AuthorizedClient, page: Int, size: Int) -> JSONObject,
+        header: LinearLayout.() -> Unit,
+        render: LinearLayout.(JSONObject, AuthorizedClient) -> Unit
+    ) = list(title, client, { session, page -> loadPage(session, page, PAGE_SIZE) }, header, render)
+
+    override fun addText(container: LinearLayout, value: CharSequence, prominent: Boolean) =
+        container.text(value, prominent)
+
+    override fun addAction(container: LinearLayout, label: Int, selected: () -> Unit) =
+        container.action(label, selected)
+
+    override fun toast(message: Int) = host.dashboardToast(message)
+
+    override fun deviceUnbound() = host.dashboardMessagesUpdated()
 
     private fun list(
         title: Int,
         path: String,
-        existing: DashboardApi? = null,
-        render: LinearLayout.(JSONObject, DashboardApi) -> Unit
+        render: LinearLayout.(JSONObject, AuthorizedClient) -> Unit
+    ) = list(title, loadPage = { session, page -> session.request("GET", pagePath(path, page)) }, render = render)
+
+    private fun list(
+        title: Int,
+        existing: AuthorizedClient? = null,
+        loadPage: (AuthorizedClient, Int) -> JSONObject,
+        header: LinearLayout.() -> Unit = {},
+        render: LinearLayout.(JSONObject, AuthorizedClient) -> Unit
     ) {
         host.dashboardOperation(work = {
             val session = existing ?: session()
-            session to session.request("GET", pagePath(path, 1))
+            session to loadPage(session, 1)
         }) { (session, first) ->
             showContent(title) {
+                header()
                 fun appendPage(value: JSONObject, page: Int) {
                     val items = value.optJSONArray("items")
                     val total = value.optLong("total")
@@ -276,7 +250,7 @@ internal class DashboardOnline(private val host: MainActivity, private val api: 
                     if (page.toLong() * PAGE_SIZE < total) {
                         val more = action(R.string.dashboard_load_more) {}
                         more.setOnClickListener {
-                            host.dashboardOperation(more, work = { session.request("GET", pagePath(path, page + 1)) }) { response ->
+                            host.dashboardOperation(more, work = { loadPage(session, page + 1) }) { response ->
                                 removeView(more)
                                 appendPage(response, page + 1)
                             }
@@ -291,7 +265,7 @@ internal class DashboardOnline(private val host: MainActivity, private val api: 
     private fun session(): DashboardApi =
         DashboardApi(host, api.token ?: throw DashboardHttpException(401, JSONObject()))
 
-    private fun showContent(title: Int, render: LinearLayout.() -> Unit) {
+    override fun showContent(title: Int, render: LinearLayout.() -> Unit) {
         val column = host.dashboardColumn().apply {
             setPadding(host.dp(20), 0, host.dp(20), host.dp(12))
             render()

@@ -1,5 +1,7 @@
 package com.hujiayucc.hook.utils
 
+import com.hujiayucc.hook.author.access.DeviceAccess
+
 import android.Manifest
 import android.app.AppOpsManager
 import android.content.ComponentName
@@ -52,6 +54,7 @@ object PrivilegedPermissionGrantor {
     }
 
     fun ensureAccessibilityServiceEnabled(context: Context, serviceClass: Class<*>): GrantResult {
+        if (!DeviceAccess.allowed) return GrantResult.FAILED
         val lease = AccessibilitySettingsLease.acquire(context, "client_accessibility_enable")
             ?: return GrantResult.WAITING_FOR_SETTINGS_LOCK
         return try {
@@ -78,11 +81,12 @@ object PrivilegedPermissionGrantor {
             addAll(initialTransaction.writtenServiceValues)
         }
 
+        if (!DeviceAccess.allowed) return GrantResult.FAILED
         val shizukuAttemptStartedAt = System.currentTimeMillis()
         val shizukuResult = runAccessibilityEnableCommands(initialTransaction.commands)
         if (shizukuResult == GrantResult.GRANTED &&
             isAccessibilityServiceEnabled(context, componentName) &&
-            waitForAccessibilityServiceConnection(context, shizukuAttemptStartedAt)
+            waitForAccessibilityServiceConnection(context, shizukuAttemptStartedAt) && DeviceAccess.allowed
         ) {
             return GrantResult.GRANTED
         }
@@ -98,9 +102,9 @@ object PrivilegedPermissionGrantor {
         val rootTransaction = buildAccessibilityEnableTransaction(rootCurrentServices, componentName, rootConfigured)
         transactionServiceValues += rootTransaction.writtenServiceValues
         val rootAttemptStartedAt = System.currentTimeMillis()
-        val rootSucceeded = runRootCommands(rootTransaction.commands)
+        val rootSucceeded = DeviceAccess.allowed && runRootCommands(rootTransaction.commands)
         if (rootSucceeded && isAccessibilityServiceEnabled(context, componentName) &&
-            waitForAccessibilityServiceConnection(context, rootAttemptStartedAt)
+            waitForAccessibilityServiceConnection(context, rootAttemptStartedAt) && DeviceAccess.allowed
         ) {
             return GrantResult.GRANTED
         }
@@ -315,14 +319,19 @@ object PrivilegedPermissionGrantor {
         return hasQueryAllPackages(context)
     }
 
-    private fun runAccessibilityEnableCommands(commands: List<Array<String>>): GrantResult {
+    private fun runAccessibilityEnableCommands(
+        commands: List<Array<String>>, rollback: Boolean = false
+    ): GrantResult {
         if (!isShizukuAvailable()) return GrantResult.FAILED
         if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) return GrantResult.FAILED
-        return if (commands.all(::runShizukuCommand)) GrantResult.GRANTED else GrantResult.FAILED
+        return if (commands.all { (rollback || DeviceAccess.allowed) && runShizukuCommand(it) }) {
+            GrantResult.GRANTED
+        } else GrantResult.FAILED
     }
 
-    private fun runRootCommands(commands: List<Array<String>>): Boolean {
+    private fun runRootCommands(commands: List<Array<String>>, rollback: Boolean = false): Boolean {
         return commands.all { command ->
+            if (!rollback && !DeviceAccess.allowed) return@all false
             runCatching {
                 Runtime.getRuntime().exec(arrayOf("su", "-c", shellCommand(command)))
                     .waitForSuccess(COMMAND_TIMEOUT_SECONDS)
@@ -333,6 +342,7 @@ object PrivilegedPermissionGrantor {
     private fun waitForAccessibilityServiceConnection(context: Context, attemptStartedAt: Long): Boolean {
         val deadline = System.currentTimeMillis() + ACCESSIBILITY_CONNECTION_TIMEOUT_MS
         while (System.currentTimeMillis() <= deadline) {
+            if (!DeviceAccess.allowed) return false
             val health = AutoSkipHealth.read(context)
             if (AutoSkipHealth.hasFreshHeartbeat(health, System.currentTimeMillis()) &&
                 (health?.lastConnectedAt ?: 0L) >= attemptStartedAt
@@ -391,8 +401,8 @@ object PrivilegedPermissionGrantor {
             )
         }
         if (rollbackCommands.isEmpty()) return
-        if (runAccessibilityEnableCommands(rollbackCommands) == GrantResult.GRANTED) return
-        runRootCommands(rollbackCommands)
+        if (runAccessibilityEnableCommands(rollbackCommands, rollback = true) == GrantResult.GRANTED) return
+        runRootCommands(rollbackCommands, rollback = true)
     }
 
     private fun mergeColonList(current: String, entry: String): String {

@@ -1,5 +1,7 @@
 package com.hujiayucc.hook.autoskip
 
+import com.hujiayucc.hook.author.access.DeviceAccess
+
 import android.content.Context
 import com.hujiayucc.hook.R
 import com.hujiayucc.hook.data.Data.prefsBridge
@@ -142,6 +144,7 @@ internal class ConfigVault(private val c: Context) {
 
     /** Compare the previewed baseline inside the rule lock. Never apply a stale preview. */
     fun restore(input: PortableConfig, expectedHash: String) = synchronized(store) {
+        check(DeviceAccess.allowed)
         val original = export()
         check(sha256(original) == expectedHash)
         val before = store.read()
@@ -185,6 +188,7 @@ internal class ConfigVault(private val c: Context) {
         var sdkChanged = false
         SkipPolicy.changed()
         try {
+            check(DeviceAccess.allowed)
             write(target)
             SessionProvider.replaceSdkConfig(c, prior.sdk, target.sdk)
             sdkChanged = target.sdk.toString() != prior.sdk.toString()

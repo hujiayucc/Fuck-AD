@@ -1,5 +1,7 @@
 package com.hujiayucc.hook.autoskip
 
+import com.hujiayucc.hook.author.access.DeviceAccess
+
 import android.app.PendingIntent
 import androidx.core.content.edit
 import androidx.core.net.toUri
@@ -20,6 +22,14 @@ import java.util.concurrent.Executors
 object FeatureHub {
     val bridge: Uri = "content://${BuildConfig.APPLICATION_ID}.skip".toUri()
     private val pool = Executors.newSingleThreadExecutor()
+
+    internal fun requestNotificationRefresh(context: Context) {
+        val app = context.applicationContext
+        pool.execute {
+            runCatching { app.contentResolver.call(bridge, "refreshNotification", null, null) }
+                .onFailure { android.util.Log.w("AutoSkip", "Could not refresh the service notification", it) }
+        }
+    }
 
     fun summary(context: Context): JSONObject = JSONObject(
         context.contentResolver.call(bridge, "summary", null, null)?.getString("body") ?: "{}"
@@ -68,6 +78,7 @@ internal object SkipPolicy {
     fun paused(c: Context) = c.featurePrefs().getLong("pause", 0) > System.currentTimeMillis()
     fun dry(c: Context) = c.featurePrefs().getBoolean("dry", false)
     fun pause(c: Context, minutes: Int) {
+        if (minutes == 0 && !DeviceAccess.allowed) return
         val until = when (minutes) {
             -1 -> Long.MAX_VALUE
             0 -> 0L
@@ -83,7 +94,7 @@ internal object SkipPolicy {
 
     fun allowApp(c: Context, pkg: String): Boolean {
         val p = c.featurePrefs()
-        return !paused(c) && !p.getBoolean("protected:$pkg", false) &&
+        return DeviceAccess.allowed && !paused(c) && !p.getBoolean("protected:$pkg", false) &&
             p.getLong("until:$pkg",0) <= System.currentTimeMillis() &&
             p.getBoolean("active:$pkg",true)
     }
@@ -111,9 +122,10 @@ class SkipBridge : CallProvider() {
         val c = requireNotNull(context)
         return Bundle().apply {
             when (method) {
+                "refreshNotification" -> AutoSkipAccessibilityService.refreshConnectedNotification()
                 "pause" -> SkipPolicy.pause(c, requireNotNull(arg).toInt())
                 "forgetCloud" -> CloudVault(c).disable()
-                "daily" -> putBoolean("retry", SubscriptionJobs.run(c))
+                "daily" -> putBoolean("retry", !DeviceAccess.ready || SubscriptionJobs.run(c))
                 "summary" -> {
                     val view = AutoSkipRuleRepository(c).viewState()
                     val data = AutoSkipHitLogStore.summary(c)
@@ -158,6 +170,7 @@ class ModuleCountProvider : CallProvider() {
 
 class SkipPauseReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (!DeviceAccess.allowed) return
         SkipPolicy.pause(context, if (SkipPolicy.paused(context)) 0 else 15)
     }
     companion object {
@@ -170,13 +183,14 @@ class SkipTile : TileService() {
     override fun onStartListening() { super.onStartListening(); render() }
     override fun onClick() {
         super.onClick()
+        if (!DeviceAccess.allowed) return render()
         SkipPolicy.pause(this, if (SkipPolicy.paused(this)) 0 else -1)
         render()
     }
     private fun render() {
         val paused = SkipPolicy.paused(this)
         qsTile?.apply {
-            state = if (paused) Tile.STATE_INACTIVE else Tile.STATE_ACTIVE
+            state = if (!DeviceAccess.allowed) Tile.STATE_UNAVAILABLE else if (paused) Tile.STATE_INACTIVE else Tile.STATE_ACTIVE
             label = if (paused) getString(R.string.skip_extra_resume_auto_skip) else getString(R.string.skip_extra_pause_auto_skip)
             updateTile()
         }

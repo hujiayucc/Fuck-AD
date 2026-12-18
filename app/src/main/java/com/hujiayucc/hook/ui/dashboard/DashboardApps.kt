@@ -2,6 +2,7 @@ package com.hujiayucc.hook.ui.dashboard
 
 import android.content.Context
 import android.content.pm.PackageInfo
+import android.graphics.drawable.Drawable
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -19,7 +20,8 @@ internal data class DashboardApp(
     val label: String,
     val installedVersion: String?,
     val versionCode: Long?,
-    val rule: Item?
+    val rule: Item?,
+    val icon: Drawable? = rule?.appIcon
 ) {
     val installed get() = versionCode != null
     val adapted get() = rule != null
@@ -40,8 +42,16 @@ internal data class DashboardApp(
                     it.packageName != context.packageName &&
                     manager.getLaunchIntentForPackage(it.packageName) != null
             }.map { app ->
-                val label = app.applicationInfo?.loadLabel(manager)?.toString().orEmpty().ifBlank { app.packageName }
-                DashboardApp(app.packageName, label, app.versionName, app.longVersionCode, null)
+                val info = app.applicationInfo
+                val label = info?.loadLabel(manager)?.toString().orEmpty().ifBlank { app.packageName }
+                // Resolve on the same background thread as the label, never in a recycled row.
+                val icon = try {
+                    info?.loadIcon(manager)
+                } catch (_: RuntimeException) {
+                    // The package or its resources may disappear during a refresh.
+                    null
+                }
+                DashboardApp(app.packageName, label, app.versionName, app.longVersionCode, null, icon)
             }
             val collator = Collator.getInstance()
             return (supported + other).sortedWith { first, second -> collator.compare(first.label, second.label) }
@@ -113,10 +123,8 @@ internal class DashboardApps(
         ).also { it.root.tag = it }
         val app = getItem(position)
         val context = parent.context
-        binding.appIcon.apply {
-            val icon = app.rule?.appIcon
-            if (icon != null) setImageDrawable(icon) else setImageResource(R.mipmap.ic_default)
-        }
+        if (app.icon != null) binding.appIcon.setImageDrawable(app.icon)
+        else binding.appIcon.setImageResource(R.mipmap.ic_default)
         binding.appName.text = app.label
         binding.appPackage.text = app.packageName
         val status = when {
@@ -134,7 +142,11 @@ internal class DashboardApps(
         binding.action.text = buildString {
             append(context.getString(status))
             append('\n')
-            append(context.getString(R.string.dashboard_app_version, app.installedVersion ?: "—", expected))
+            if (app.installed) {
+                append(context.getString(R.string.dashboard_app_version, app.installedVersion ?: "—", expected))
+            } else {
+                append(context.getString(R.string.dashboard_tested_version, expected))
+            }
             if (!app.rule?.action.isNullOrBlank()) {
                 append('\n')
                 append(app.rule?.action)
@@ -146,7 +158,10 @@ internal class DashboardApps(
         binding.sdkSwitchContainer.isVisible = false
         binding.switchButton.isVisible = app.adapted
         if (app.adapted) scope.bindScopeSwitch(context, binding.switchButton, app.packageName)
-        else binding.switchButton.setOnClickListener(null)
+        else binding.switchButton.apply {
+            setOnClickListener(null)
+            isChecked = false
+        }
         binding.root.setOnClickListener { if (app.installed) openApp(app) else showDetails(app) }
         binding.root.setOnLongClickListener { showDetails(app); true }
         return binding.root

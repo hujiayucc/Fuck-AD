@@ -1,5 +1,7 @@
 package com.hujiayucc.hook.ui.adapter
 
+import com.hujiayucc.hook.author.access.AccessUi
+
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -40,8 +42,10 @@ class AutoSkipAppAdapter(
             appPackage.text = app.packageName
             appSwitch.setOnCheckedChangeListener(null)
             appSwitch.isChecked = app.enabled
+            AccessUi.mark(appSwitch)
             appSwitch.setOnCheckedChangeListener { _, isChecked ->
-                onAppEnabledChanged(app, isChecked)
+                if (AccessUi.require(root.context)) onAppEnabledChanged(app, isChecked)
+                else appSwitch.isChecked = app.enabled
             }
             root.setOnClickListener { appSwitch.isChecked = !appSwitch.isChecked }
         }

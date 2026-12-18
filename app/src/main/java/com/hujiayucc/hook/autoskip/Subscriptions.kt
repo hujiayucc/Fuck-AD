@@ -1,5 +1,7 @@
 package com.hujiayucc.hook.autoskip
 
+import com.hujiayucc.hook.author.access.DeviceAccess
+
 import androidx.core.content.edit
 import android.content.Context
 import android.net.ConnectivityManager
@@ -125,11 +127,13 @@ internal object SubscriptionJobs {
         val prefs = context.featurePrefs()
         val repo = AutoSkipRuleRepository(context)
         AutoSkipHitLogStore.purge(context)
+        if (!DeviceAccess.allowed) return false
         val connectivity = context.getSystemService(ConnectivityManager::class.java) ?: return true
         val network = connectivity.getNetworkCapabilities(connectivity.activeNetwork)
         val wifi = network?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
         var retry = false
         for (source in repo.sources()) {
+            if (!DeviceAccess.allowed) return false
             if (!source.enabled || !prefs.getBoolean("auto:${source.id}",false)) continue
             if (prefs.getBoolean("ok:${source.id}",false) &&
                 System.currentTimeMillis() - prefs.getLong("checked:${source.id}",0L) in 0 until TimeUnit.HOURS.toMillis(23)) continue
@@ -143,8 +147,10 @@ internal object SubscriptionJobs {
                 if (prefs.getBoolean("wifi:${source.id}",true) &&
                     connectivity.getNetworkCapabilities(connectivity.activeNetwork)
                         ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) return@runCatching null
+                if (!DeviceAccess.allowed) return false
                 preview.applyUpdate()
             }.getOrNull()
+            if (!DeviceAccess.allowed) return false
             if (!prefs.getBoolean("auto:${source.id}",false)) continue
             val success = result?.success == true
             prefs.edit {
@@ -153,7 +159,7 @@ internal object SubscriptionJobs {
             }
             if (!success) retry = true
         }
-        if (prefs.getBoolean("cloud",false)) {
+        if (DeviceAccess.paid && prefs.getBoolean("cloud",false)) {
             val error = if (network == null) java.io.IOException() else
                 runCatching { CloudVault(context).automatic() }.exceptionOrNull()
             if (error != null) {

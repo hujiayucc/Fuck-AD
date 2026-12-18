@@ -1,5 +1,7 @@
 package com.hujiayucc.hook.autoskip
 
+import com.hujiayucc.hook.author.access.AccessUi
+
 import android.text.InputType
 import com.hujiayucc.hook.R
 import android.view.View
@@ -37,6 +39,7 @@ private fun ControlCenterActivity.completed() {
 }
 
 private fun ControlCenterActivity.reviewImport(load: () -> PortableConfig) {
+    if (!AccessUi.require(this)) return
     val vault = ConfigVault(this)
     work({
         val current = vault.export()
@@ -61,6 +64,7 @@ private fun ControlCenterActivity.unlock() {
         .setView(field).setNegativeButton(android.R.string.cancel,null)
         .setPositiveButton(android.R.string.ok) { _, _ ->
             val password = CharArray(field.length()) { field.text[it] }
+            if (!AccessUi.require(this, cloud = true)) return@setPositiveButton
             field.text.clear()
             if (password.size !in 12..1024) {
                 password.fill('\u0000')
@@ -92,7 +96,7 @@ internal fun ControlCenterActivity.renderBackup() {
     val prefs = featurePrefs()
     label(getString(R.string.skip_extra_backup_contents))
     action(getString(R.string.skip_extra_backup_export)) { backupFiles.save.launch("fkad-config.json") }
-    action(getString(R.string.skip_extra_backup_review_import)) { backupFiles.open.launch(arrayOf("application/json","text/plain","application/octet-stream")) }
+    lockedAction(getString(R.string.skip_extra_backup_review_import)) { backupFiles.open.launch(arrayOf("application/json","text/plain","application/octet-stream")) }
     label(getString(R.string.skip_extra_backup_sync_help))
     val active = prefs.getBoolean("cloud",false)
     if (active) {
@@ -103,15 +107,15 @@ internal fun ControlCenterActivity.renderBackup() {
             else -> getString(R.string.skip_extra_backup_sync_enabled)
         }
         label("$status · v${prefs.getLong("cloudVersion",0)}\n${Date(prefs.getLong("cloudTime",0))}")
-        action(getString(R.string.skip_extra_backup_sync_now)) { work({ CloudVault(this).automatic() }) { refresh() } }
+        lockedAction(getString(R.string.skip_extra_backup_sync_now), cloud = true) { work({ CloudVault(this).automatic() }) { refresh() } }
         action(getString(R.string.skip_extra_backup_disable_sync)) {
             confirm(getString(R.string.skip_extra_backup_keep_snapshot)) {
                 work({ CloudVault(this).disable() }) { completed() }
             }
         }
     }
-    action(if (active) getString(R.string.skip_extra_backup_choose_sync_copy) else getString(R.string.skip_extra_backup_enable_sync)) { unlock() }
-    action(getString(R.string.skip_extra_backup_delete_snapshot)) {
+    lockedAction(if (active) getString(R.string.skip_extra_backup_choose_sync_copy) else getString(R.string.skip_extra_backup_enable_sync), cloud = true) { unlock() }
+    lockedAction(getString(R.string.skip_extra_backup_delete_snapshot), cloud = true) {
         work({ CloudVault(this).deletion() }) { remove ->
             confirm(getString(R.string.skip_extra_backup_confirm_delete)) {
                 work(remove) { completed() }
@@ -119,6 +123,6 @@ internal fun ControlCenterActivity.renderBackup() {
         }
     }
     work(vault::hasPrevious) { available ->
-        if (available) action(getString(R.string.skip_extra_backup_restore_previous)) { reviewImport(vault::previous) }
+        if (available) lockedAction(getString(R.string.skip_extra_backup_restore_previous)) { reviewImport(vault::previous) }
     }
 }

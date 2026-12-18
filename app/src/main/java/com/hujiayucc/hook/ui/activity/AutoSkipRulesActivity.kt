@@ -1,5 +1,10 @@
 package com.hujiayucc.hook.ui.activity
 
+import com.hujiayucc.hook.author.R as AuthorR
+import com.hujiayucc.hook.author.access.DeviceAccess
+import com.hujiayucc.hook.author.access.AccessUi
+import com.hujiayucc.hook.author.access.observeAccess
+
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -109,10 +114,32 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
         runCatching { Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
         setupSwitches()
         setupFilters()
+        observeAccess {
+            invalidateOptionsMenu()
+            listOf(binding.autoSkipSwitch, binding.rootSwitch, binding.shizukuSwitch,
+                binding.serviceKeepAliveSwitch, binding.daemonKeepAliveSwitch).forEach { AccessUi.mark(it) }
+            binding.appModeInputLayout.hint = AccessUi.lockedLabel(this, R.string.auto_skip_app_mode)
+            adapter.notifyItemRangeChanged(0, adapter.itemCount)
+            refreshKeepAliveStatus()
+            ruleStats?.let(::updateAccessibilityStatusAndStats)
+            if (DeviceAccess.allowed && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                refreshAuthorizedServices()
+            }
+        }
     }
+
+    private val restrictedItems = setOf(
+        R.id.menu_update_rules, R.id.menu_add_subscription, R.id.menu_add_local_rule, R.id.menu_import_rules
+    )
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menuInflater.inflate(R.menu.menu_auto_skip_rules, menu)
+        if (!DeviceAccess.allowed) restrictedItems.forEach { id ->
+            menu.findItem(id)?.let { item ->
+                item.title = getString(AuthorR.string.access_locked_format, item.title)
+                if (item.icon != null) item.setIcon(AuthorR.drawable.ic_access_lock)
+            }
+        }
         val searchItem = menu.findItem(R.id.menu_search_rules)
         bindSearchBack(searchItem)
         val searchView = searchItem.actionView as? SearchView
@@ -136,6 +163,7 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        if (item.itemId in restrictedItems && !AccessUi.require(this)) return true
         return when (item.itemId) {
             android.R.id.home -> {
                 finish()
@@ -197,7 +225,7 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
 
     override fun onResume() {
         super.onResume()
-        if (serviceKeepAliveRequestPending) {
+        if (serviceKeepAliveRequestPending && DeviceAccess.allowed) {
             serviceKeepAliveRequestPending = false
             AutoSkipSettings.setServiceKeepAliveEnabled(
                 this,
@@ -206,6 +234,12 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
         }
         refreshServiceKeepAliveSwitch()
         refreshAppModeSelection()
+        if (DeviceAccess.allowed) refreshAuthorizedServices()
+        refreshKeepAliveStatus()
+        ruleStats?.let { stats -> updateAccessibilityStatusAndStats(stats) } ?: refreshRules()
+    }
+
+    private fun refreshAuthorizedServices() {
         val autoSkipEnabled = AutoSkipSettings.isEnabled(this)
         val accessibilityConfigured = isAccessibilityServiceConfigured()
         val accessibilityRunning = isAccessibilityServiceRunning()
@@ -221,8 +255,6 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
             AutoSkipAccessibilityService.refreshRunningNotification(this)
         }
         repairDaemonIfStatusMissing()
-        refreshKeepAliveStatus()
-        ruleStats?.let { stats -> updateAccessibilityStatusAndStats(stats) } ?: refreshRules()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -277,6 +309,10 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
         )
         refreshAppModeSelection()
         binding.appModeInput.setOnItemClickListener { _, _, position, _ ->
+            if (!AccessUi.require(this)) {
+                refreshAppModeSelection()
+                return@setOnItemClickListener
+            }
             val mode = appModes[position]
             if (mode != AutoSkipSettings.appMode(this)) {
                 AutoSkipSettings.setAppMode(this, mode)
@@ -287,6 +323,10 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
         }
         binding.autoSkipSwitch.setOnCheckedChangeListener { _, isChecked ->
             if (refreshingSwitches) return@setOnCheckedChangeListener
+            if (isChecked && !AccessUi.require(this)) {
+                refreshSwitches()
+                return@setOnCheckedChangeListener
+            }
             AutoSkipSettings.setEnabled(this, isChecked)
             if (isChecked) {
                 requestNotificationPermissionIfNeeded()
@@ -296,16 +336,27 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
         }
         binding.shizukuSwitch.setOnCheckedChangeListener { _, isChecked ->
             if (refreshingSwitches) return@setOnCheckedChangeListener
+            if (isChecked && !AccessUi.require(this)) {
+                refreshSwitches()
+                return@setOnCheckedChangeListener
+            }
             if (isChecked) PrivilegedPermissionGrantor.requestShizukuPermissionIfNeeded()
             AutoSkipSettings.setUseShizukuInput(this, isChecked)
         }
         binding.rootSwitch.setOnCheckedChangeListener { _, isChecked ->
             if (refreshingSwitches) return@setOnCheckedChangeListener
+            if (isChecked && !AccessUi.require(this)) {
+                refreshSwitches()
+                return@setOnCheckedChangeListener
+            }
             AutoSkipSettings.setUseRootInput(this, isChecked)
         }
         binding.serviceKeepAliveSwitch.setOnCheckedChangeListener { _, isChecked ->
-            if (refreshingSwitches) return@setOnCheckedChangeListener
-            if (keepAliveSwitchUpdateInProgress) return@setOnCheckedChangeListener
+            if (refreshingSwitches || keepAliveSwitchUpdateInProgress) return@setOnCheckedChangeListener
+            if (isChecked && !AccessUi.require(this)) {
+                refreshSwitches()
+                return@setOnCheckedChangeListener
+            }
             if (isChecked && !AutoSkipSettings.isBatteryUsageUnrestricted(this)) {
                 AutoSkipSettings.setServiceKeepAliveEnabled(this, false)
                 refreshServiceKeepAliveSwitch()
@@ -318,8 +369,12 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
             refreshKeepAliveStatus()
         }
         binding.daemonKeepAliveSwitch.setOnCheckedChangeListener { _, isChecked ->
-            if (refreshingSwitches) return@setOnCheckedChangeListener
-            if (!keepAliveSwitchUpdateInProgress) setDaemonKeepAliveEnabled(isChecked)
+            if (refreshingSwitches || keepAliveSwitchUpdateInProgress) return@setOnCheckedChangeListener
+            if (isChecked && !AccessUi.require(this)) {
+                refreshSwitches()
+                return@setOnCheckedChangeListener
+            }
+            setDaemonKeepAliveEnabled(isChecked)
         }
         refreshKeepAliveStatus()
     }
@@ -407,7 +462,7 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
     }
 
     private fun repairDaemonIfStatusMissing() {
-        if (daemonRepairInProgress) return
+        if (!DeviceAccess.allowed || daemonRepairInProgress) return
         val now = System.currentTimeMillis()
         val status = AutoSkipDaemonManager.readStatus(this)
         val shouldRepair = shouldAutoRepairDaemon(
@@ -444,6 +499,10 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
     }
 
     private fun refreshKeepAliveStatus() {
+        if (!DeviceAccess.allowed) {
+            binding.keepAliveStatusText.setText(AuthorR.string.access_inactive)
+            return
+        }
         val health = AutoSkipHealth.read(this)
         val heartbeat = health?.lastHeartbeatAt?.takeIf { it > 0L }?.let { time ->
             SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(time))
@@ -562,6 +621,7 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
         val accessibilityConfigured = isAccessibilityServiceConfigured()
         val accessibilityRunning = isAccessibilityServiceRunning()
         val accessibilityStateText = when {
+            !DeviceAccess.allowed -> getString(AuthorR.string.access_read_only)
             accessibilityRunning -> getString(R.string.is_active)
             accessibilityConfigured -> getString(R.string.auto_skip_accessibility_status_reconnecting)
             else -> getString(R.string.not_active)
@@ -600,6 +660,7 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
 
     private fun updateAccessibilityStatus(running: Boolean, configured: Boolean) {
         val textRes = when {
+            !DeviceAccess.allowed -> AuthorR.string.access_read_only
             running -> R.string.auto_skip_accessibility_status_on
             configured -> R.string.auto_skip_accessibility_status_reconnecting
             else -> R.string.auto_skip_accessibility_status_off
@@ -609,6 +670,7 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
     }
 
     private fun requestNotificationPermissionIfNeeded(): Boolean {
+        if (!DeviceAccess.allowed) return false
         if (canPostNotifications()) return true
         if (!notificationPermissionRequestInProgress) {
             notificationPermissionRequestInProgress = true
@@ -623,6 +685,7 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
     }
 
     private fun autoEnableAccessibilityServiceIfNeeded() {
+        if (!DeviceAccess.allowed) return
         if (isAccessibilityServiceRunning() || autoEnableAccessibilityInProgress) return
         autoEnableAccessibilityInProgress = true
         if (PrivilegedPermissionGrantor.requestShizukuPermissionIfNeeded()) {
@@ -633,6 +696,10 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
     }
 
     private fun runAutoEnableAccessibilityService() {
+        if (!DeviceAccess.allowed) {
+            autoEnableAccessibilityInProgress = false
+            return
+        }
         disposables.add(
             Observable.fromCallable {
                 PrivilegedPermissionGrantor.ensureAccessibilityServiceEnabled(this, AutoSkipAccessibilityService::class.java)
@@ -688,6 +755,7 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
     }
 
     private fun previewSubscription(prepare: () -> AutoSkipRuleRepository.PreparedUpdate) {
+        if (!AccessUi.require(this)) return
         disposables.add(Observable.fromCallable { prepare() }.subscribeOn(Schedulers.io())
             .observeOn(AndroidSchedulers.mainThread()).subscribe({ update ->
                 refreshRules()
@@ -707,6 +775,7 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
     }
 
     private fun runUpdateOperation(operation: () -> AutoSkipUpdateResult) {
+        if (!AccessUi.require(this)) return
         disposables.add(
             Observable.fromCallable { operation() }
                 .subscribeOn(Schedulers.io())
@@ -786,15 +855,17 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.auto_skip_source_detail)
             .setMessage(message)
-            .setPositiveButton(if (source.enabled) R.string.auto_skip_disable_source else R.string.auto_skip_enable_source) { _, _ ->
+            .setPositiveButton(AccessUi.lockedLabel(this, if (source.enabled) R.string.auto_skip_disable_source
+                else R.string.auto_skip_enable_source)) { _, _ ->
                 runUpdateOperation { repository.setSourceEnabled(source.id, !source.enabled) }
             }
-            .setNegativeButton(R.string.auto_skip_delete_source) { _, _ -> confirmDeleteSource(source) }
+            .setNegativeButton(AccessUi.lockedLabel(this, R.string.auto_skip_delete_source)) { _, _ -> confirmDeleteSource(source) }
             .setNeutralButton(R.string.close, null)
             .show()
     }
 
     private fun confirmDeleteSource(source: AutoSkipRuleSourceConfig) {
+        if (!AccessUi.require(this)) return
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.auto_skip_delete_source)
             .setMessage(getString(R.string.auto_skip_delete_subscription_confirm, source.url))
@@ -834,6 +905,7 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
     }
 
     private fun showLocalRuleEditor(rule: AutoSkipRule?) {
+        if (!AccessUi.require(this)) return
         val editor = DialogAutoSkipRuleEditorBinding.inflate(LayoutInflater.from(this))
         setupRuleEditor(editor, rule)
         MaterialAlertDialogBuilder(this)
@@ -874,6 +946,7 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
     }
 
     private fun confirmDeleteLocalRule(rule: AutoSkipRule) {
+        if (!AccessUi.require(this)) return
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.auto_skip_delete_rule)
             .setMessage(getString(R.string.auto_skip_delete_rule_confirm, rule.name))
@@ -921,8 +994,8 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
             .setMessage(rule.toJson().toString(2))
             .setPositiveButton(R.string.close, null)
         if (rule.source == AutoSkipRuleSource.LOCAL) {
-            builder.setNegativeButton(R.string.auto_skip_edit_rule) { _, _ -> showLocalRuleEditor(rule) }
-            builder.setNeutralButton(R.string.auto_skip_delete_rule) { _, _ -> confirmDeleteLocalRule(rule) }
+            builder.setNegativeButton(AccessUi.lockedLabel(this, R.string.auto_skip_edit_rule)) { _, _ -> showLocalRuleEditor(rule) }
+            builder.setNeutralButton(AccessUi.lockedLabel(this, R.string.auto_skip_delete_rule)) { _, _ -> confirmDeleteLocalRule(rule) }
         } else {
             builder.setNeutralButton(R.string.auto_skip_copy_json) { _, _ -> copyToClipboard(rule.toJson().toString(2)) }
         }

@@ -1,5 +1,8 @@
 package com.hujiayucc.hook.ui.dashboard
 
+import com.hujiayucc.hook.author.access.DeviceAccess
+import com.hujiayucc.hook.author.access.AccessUi
+
 import android.content.ComponentName
 import android.content.Intent
 import android.os.PowerManager
@@ -9,6 +12,7 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.edit
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.hujiayucc.hook.BuildConfig
+import com.hujiayucc.hook.author.R as AuthorR
 import com.hujiayucc.hook.R
 import com.hujiayucc.hook.autoskip.AutoSkipAccessibilityService
 import com.hujiayucc.hook.autoskip.AutoSkipHealth
@@ -29,13 +33,16 @@ internal class DashboardPanels(private val host: MainActivity, private val onlin
         with(content) {
             card(R.string.dashboard_auto) {
                 val status = when {
+                    !DeviceAccess.allowed -> AuthorR.string.access_inactive
                     snapshot == null -> R.string.dashboard_loading
                     !snapshot.optBoolean("enabled") -> R.string.dashboard_inactive
                     snapshot.optBoolean("paused") -> R.string.dashboard_paused
                     else -> R.string.dashboard_active
                 }
                 text(host.getString(status))
-                action(R.string.dashboard_pause) { FeatureHub.showPause(host) }
+                action(AccessUi.lockedLabel(host, R.string.dashboard_pause)) {
+                    if (AccessUi.require(host)) FeatureHub.showPause(host)
+                }
                 action(R.string.dashboard_health, ::health)
             }
             card(R.string.dashboard_summary) {
@@ -97,6 +104,7 @@ internal class DashboardPanels(private val host: MainActivity, private val onlin
         content.removeAllViews()
         with(content) {
             card(R.string.auto_skip_rules) {
+                if (!DeviceAccess.allowed) text(host.getString(AuthorR.string.access_hint))
                 snapshot?.let { text(host.getString(R.string.dashboard_rules_summary, it.optInt("rules"), it.optInt("sources"))) }
                 action(R.string.auto_skip_rules, host::dashboardOpenRules)
                 action(R.string.dashboard_subscriptions) { FeatureHub.openSubscriptions(host) }
@@ -108,17 +116,16 @@ internal class DashboardPanels(private val host: MainActivity, private val onlin
     fun renderAccount(content: LinearLayout, signedIn: Boolean, unread: Int, onlineAvailable: Boolean?) {
         content.removeAllViews()
         with(content) {
-            card(R.string.dashboard_account_status) {
+            card(AuthorR.string.dashboard_account_status) {
                 if (onlineAvailable == false) text(host.getString(R.string.dashboard_service_unavailable))
-                if (!signedIn) action(R.string.dashboard_signin, host::dashboardSignIn)
-                if (signedIn && onlineAvailable != false) {
-                    action(R.string.dashboard_account_status, online::account)
+                online.accountUi.renderStatus(
+                    this, signedIn, onlineAvailable, host::dashboardSignIn, host::dashboardSignOut
+                ) {
                     action(R.string.dashboard_requests, online::chooseRequests)
                     val messageLabel = if (unread > 0) host.resources.getQuantityString(R.plurals.dashboard_unread_count, unread, unread)
                         else host.getString(R.string.dashboard_messages)
                     action(messageLabel, online::messages)
                 }
-                if (signedIn) action(R.string.dashboard_signout, host::dashboardSignOut)
             }
             card(R.string.dashboard_settings) {
                 action(R.string.dashboard_backup) { FeatureHub.openBackup(host) }

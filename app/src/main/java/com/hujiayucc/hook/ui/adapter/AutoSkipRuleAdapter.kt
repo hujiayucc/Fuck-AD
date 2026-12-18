@@ -1,5 +1,7 @@
 package com.hujiayucc.hook.ui.adapter
 
+import com.hujiayucc.hook.author.access.AccessUi
+
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import androidx.recyclerview.widget.DiffUtil
@@ -41,9 +43,11 @@ class AutoSkipRuleAdapter(
             binding.ruleSource.text = buildSource(rule, context)
             binding.ruleSwitch.setOnCheckedChangeListener(null)
             binding.ruleSwitch.isChecked = rule.enabled
+            AccessUi.mark(binding.ruleSwitch)
             binding.ruleSwitch.setOnCheckedChangeListener { _, isChecked ->
                 val currentRule = bindingAdapterPosition.takeIf { it != RecyclerView.NO_POSITION }?.let { getItem(it) } ?: rule
-                onRuleEnabledChanged(currentRule, isChecked)
+                if (AccessUi.require(context)) onRuleEnabledChanged(currentRule, isChecked)
+                else binding.ruleSwitch.isChecked = currentRule.enabled
             }
             binding.root.setOnClickListener {
                 val currentRule = bindingAdapterPosition.takeIf { it != RecyclerView.NO_POSITION }?.let { getItem(it) } ?: rule

@@ -1,5 +1,8 @@
 package com.hujiayucc.hook.ui.activity
 
+import com.hujiayucc.hook.author.access.AccessUi
+import com.hujiayucc.hook.author.access.observeAccess
+
 import android.annotation.SuppressLint
 import android.content.pm.ApplicationInfo
 import android.graphics.drawable.Drawable
@@ -52,6 +55,10 @@ class AutoSkipAppListActivity : BaseActivity<ActivityAutoSkipAppListBinding>() {
             onAppEnabledChanged = { app, enabled -> updateAppEnabled(app, enabled) }
         )
         binding.appList.adapter = adapter
+        observeAccess {
+            binding.appModeInputLayout.hint = AccessUi.lockedLabel(this, R.string.auto_skip_app_mode)
+            adapter.notifyDataSetChanged()
+        }
         loadApps()
     }
 
@@ -108,6 +115,10 @@ class AutoSkipAppListActivity : BaseActivity<ActivityAutoSkipAppListBinding>() {
         )
         binding.appModeInput.setText(appModeLabel(appMode), false)
         binding.appModeInput.setOnItemClickListener { _, _, position, _ ->
+            if (!AccessUi.require(this)) {
+                binding.appModeInput.setText(appModeLabel(appMode), false)
+                return@setOnItemClickListener
+            }
             val selectedMode = modes[position]
             if (selectedMode == appMode) return@setOnItemClickListener
             appMode = selectedMode

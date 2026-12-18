@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.annotation.StringRes
 import com.hujiayucc.hook.BuildConfig
+import com.hujiayucc.hook.author.InstallationSignature
 import com.hujiayucc.hook.R
 import org.json.JSONObject
 import java.io.File
@@ -38,8 +39,8 @@ internal class DashboardUpdates(context: Context, private val api: DashboardApi)
         if (version < 1) throw UpdateProblem(R.string.dashboard_invalid_package)
         if (version <= BuildConfig.VERSION_CODE) return null
         val release = parseRelease(manifest, version)
-        if (installedCerts() != setOf(release.certificateSha256)) {
-            throw UpdateProblem(R.string.dashboard_incompatible_cert)
+        if (!InstallationSignature.acceptsRelease(release.certificateSha256)) {
+            throw UpdateProblem(R.string.dashboard_invalid_package)
         }
         return release
     }
@@ -87,13 +88,11 @@ internal class DashboardUpdates(context: Context, private val api: DashboardApi)
                 connection.disconnect()
             }
             val apk = manager.getPackageArchiveInfo(file.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
-            val certs = apk?.signingInfo?.apkContentsSigners?.map { digest(it.toByteArray()) }?.toSet()
             if (sha.digest().hex() != release.sha256 ||
                 apk == null || apk.packageName != app.packageName ||
                 apk.longVersionCode != release.versionCode ||
                 apk.versionName != release.versionName ||
-                certs != installedCerts() ||
-                certs != setOf(release.certificateSha256)
+                !InstallationSignature.acceptsArchive(apk, release.certificateSha256)
             ) throw UpdateProblem(R.string.dashboard_invalid_package)
             return file
         } catch (error: Throwable) {
@@ -134,12 +133,7 @@ internal class DashboardUpdates(context: Context, private val api: DashboardApi)
         throw UpdateProblem(R.string.dashboard_invalid_package)
     }
 
-    private fun installedCerts(): Set<String> =
-        manager.getPackageInfo(app.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
-            .signingInfo?.apkContentsSigners?.map { digest(it.toByteArray()) }?.toSet().orEmpty()
-
     private fun secureUrl(url: URL) = url.protocol.equals("https", true) && url.userInfo == null && url.host.isNotBlank()
-    private fun digest(value: ByteArray) = MessageDigest.getInstance("SHA-256").digest(value).hex()
     private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
 
     companion object {

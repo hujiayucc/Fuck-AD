@@ -1,5 +1,7 @@
 package com.hujiayucc.hook.autoskip
 
+import com.hujiayucc.hook.author.access.DeviceAccess
+
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.PowerManager
@@ -27,6 +29,7 @@ object AutoSkipSettings {
     @Volatile private var blockedCache: PackageCache? = null
 
     fun runtimeConfig(context: Context): AutoSkipRuntimeConfig {
+        if (!DeviceAccess.allowed) return AutoSkipRuntimeConfig.disabled()
         val prefs = context.prefsBridge
         val appMode = AutoSkipAppMode.fromPreference(prefs.getString(KEY_APP_MODE, null))
         return AutoSkipRuntimeConfig(
@@ -44,6 +47,7 @@ object AutoSkipSettings {
     }
 
     fun setEnabled(context: Context, enabled: Boolean) {
+        if (enabled && !DeviceAccess.allowed) return
         context.prefsBridge.edit { putBoolean(KEY_ENABLED, enabled) }
     }
 
@@ -52,6 +56,7 @@ object AutoSkipSettings {
     }
 
     fun setUseShizukuInput(context: Context, enabled: Boolean) {
+        if (enabled && !DeviceAccess.allowed) return
         context.prefsBridge.edit { putBoolean(KEY_USE_SHIZUKU_INPUT, enabled) }
     }
 
@@ -60,6 +65,7 @@ object AutoSkipSettings {
     }
 
     fun setUseRootInput(context: Context, enabled: Boolean) {
+        if (enabled && !DeviceAccess.allowed) return
         context.prefsBridge.edit { putBoolean(KEY_USE_ROOT_INPUT, enabled) }
     }
 
@@ -76,6 +82,7 @@ object AutoSkipSettings {
     }
 
     fun setServiceKeepAliveEnabled(context: Context, enabled: Boolean) {
+        if (enabled && !DeviceAccess.allowed) return
         context.prefsBridge.edit { putBoolean(KEY_SERVICE_KEEP_ALIVE, enabled) }
     }
 
@@ -84,6 +91,7 @@ object AutoSkipSettings {
     }
 
     fun setDaemonKeepAliveEnabled(context: Context, enabled: Boolean) {
+        if (enabled && !DeviceAccess.allowed) return
         context.prefsBridge.edit { putBoolean(KEY_DAEMON_KEEP_ALIVE, enabled) }
     }
 
@@ -100,6 +108,7 @@ object AutoSkipSettings {
     }
 
     fun setAppMode(context: Context, mode: AutoSkipAppMode) {
+        if (!DeviceAccess.allowed) return
         context.prefsBridge.edit { putString(KEY_APP_MODE, mode.preferenceValue) }
     }
 
@@ -150,6 +159,7 @@ object AutoSkipSettings {
         packageName: String,
         listed: Boolean
     ) {
+        check(DeviceAccess.allowed)
         val packages = appPackagesFromPrefs(prefs, mode).toMutableSet()
         if (listed) packages.add(packageName) else packages.remove(packageName)
         val key = when (mode) {
@@ -172,6 +182,7 @@ object AutoSkipSettings {
 
     @Synchronized
     fun addEnabledPackages(context: Context, packageNames: Iterable<String>): Int {
+        if (!DeviceAccess.allowed) return 0
         val prefs = context.prefsBridge
         val packages = appPackagesFromPrefs(prefs, AutoSkipAppMode.WHITELIST).toMutableSet()
         val beforeSize = packages.size
@@ -186,6 +197,7 @@ object AutoSkipSettings {
     }
 
     fun setRuleEnabled(context: Context, ruleId: String, enabled: Boolean) {
+        check(DeviceAccess.allowed)
         AutoSkipRuleStorage.get(context).update { data ->
             val disabled = if (enabled) data.disabled - ruleId else data.disabled + ruleId
             if (data.disabled == disabled) data else data.copy(disabled = disabled)

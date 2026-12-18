@@ -1,5 +1,8 @@
 package com.hujiayucc.hook.ui.adapter
 
+import com.hujiayucc.hook.author.access.AccessUi
+import com.hujiayucc.hook.author.access.DeviceAccess
+
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -71,9 +74,11 @@ internal class ScopeAdapterUtils(private val listChanged: () -> Unit) {
         button.visibility = View.VISIBLE
         button.isEnabled = packageName !in pending
         button.isChecked = packageName in packages
+        AccessUi.mark(button, !DeviceAccess.allowed && !button.isChecked)
         button.setOnClickListener {
             val requested = button.isChecked
             button.isChecked = packageName in packages
+            if (requested && !AccessUi.require(context)) return@setOnClickListener
             val current = service
             if (!ready || closed || current == null || current !== XYApplication.mService) {
                 Toast.makeText(context, R.string.scope_service_unavailable, Toast.LENGTH_SHORT).show()

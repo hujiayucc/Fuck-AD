@@ -1,5 +1,7 @@
 package com.hujiayucc.hook.autoskip
 
+import com.hujiayucc.hook.author.access.DeviceAccess
+
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -82,9 +84,13 @@ internal class CloudVault(
     private val vault = ConfigVault(app)
     private val keys get() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
-    private fun checkSession() = check(token != null && token == api.token)
+    private fun checkSession() {
+        if (!DeviceAccess.paid) throw DashboardHttpException(403, JSONObject())
+        check(token != null && token == api.token)
+    }
     private fun owner(): String {
         if (token == null) throw DashboardHttpException(401,JSONObject())
+        checkSession()
         val profile = api.request("GET","/v5/account")
         if (!profile.getBoolean("paid")) throw DashboardHttpException(403,JSONObject())
         return sha256(profile.getString("email").lowercase())
@@ -117,6 +123,7 @@ internal class CloudVault(
     private fun upload(account: String, version: Long, key: SecretKey, salt: String, config: String): Long {
         val text = ConfigCrypto.seal(key,config.toByteArray(),salt,"sync/$account")
         require(text.length <= 4 * 1024 * 1024)
+        checkSession()
         return try {
             api.request("PUT","/v5/sync",JSONObject().put("version",version).put("ciphertext",text)).getLong("version")
         } catch (error: DashboardHttpException) {
@@ -208,6 +215,7 @@ internal class CloudVault(
         val version = api.request("GET","/v5/sync").getLong("version")
         return {
             synchronized(lock) {
+                checkSession()
                 api.request("DELETE","/v5/sync?version=$version")
                 disable()
             }
