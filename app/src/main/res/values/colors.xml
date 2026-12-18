@@ -4,4 +4,5 @@
     <color name="white">#FFFFFFFF</color>
     <color name="theme">#8DFF6395</color>
     <color name="text">#CAC4D0</color>
+    <color name="dashboard_tab_accent">#AC2C5B</color>
 </resources>

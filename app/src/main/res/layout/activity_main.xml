@@ -1,35 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="?attr/colorSurface"
-    android:fitsSystemWindows="true"
-    android:orientation="vertical"
     tools:context=".ui.activity.MainActivity">
 
-    <com.google.android.material.appbar.AppBarLayout
-        android:id="@+id/app_bar"
+    <com.hujiayucc.hook.ui.dashboard.DashboardBody
+        android:id="@+id/dashboard_body"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="?attr/BackgroundColor">
-
-        <com.google.android.material.appbar.MaterialToolbar
-            android:id="@+id/toolbar"
-            android:layout_width="match_parent"
-            android:layout_height="?attr/actionBarSize">
-        </com.google.android.material.appbar.MaterialToolbar>
-
-    </com.google.android.material.appbar.AppBarLayout>
-
-    <FrameLayout
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1">
+        android:layout_height="match_parent">
 
         <ScrollView
             android:id="@+id/dashboard_home"
+            android:clipToPadding="false"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:fillViewport="true">
@@ -39,88 +24,88 @@
                 android:layout_height="wrap_content"
                 android:orientation="vertical">
 
-        <LinearLayout
-            android:id="@+id/main_active_status"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginLeft="15dp"
-            android:layout_marginTop="10dp"
-            android:layout_marginRight="15dp"
-            android:layout_marginBottom="5dp"
-            android:background="@drawable/bg_header"
-            android:elevation="0dp"
-            android:gravity="center">
-
-            <androidx.constraintlayout.utils.widget.ImageFilterView
-                android:id="@+id/main_img_status"
-                android:layout_width="25dp"
-                android:layout_height="25dp"
-                android:layout_marginStart="25dp"
-                android:layout_marginEnd="5dp"
-                android:src="@drawable/ic_warn"
-                app:tint="?attr/headerTextColor"
-                tools:ignore="ContentDescription,ImageContrastCheck" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:paddingLeft="20dp"
-                android:paddingTop="10dp"
-                android:paddingRight="20dp"
-                android:paddingBottom="10dp">
-
                 <LinearLayout
-                    android:layout_width="wrap_content"
+                    android:id="@+id/main_active_status"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:layout_marginLeft="15dp"
+                    android:layout_marginTop="10dp"
+                    android:layout_marginRight="15dp"
                     android:layout_marginBottom="5dp"
-                    android:gravity="center|start"
-                    android:orientation="vertical"
-                    tools:ignore="UselessParent">
+                    android:background="@drawable/bg_header"
+                    android:elevation="0dp"
+                    android:gravity="center">
 
-                    <TextView
-                        android:id="@+id/main_status"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginBottom="5dp"
-                        android:text="@string/not_active"
-                        android:textColor="?attr/headerTextColor"
-                        android:textSize="18sp"
-                        tools:ignore="TextContrastCheck" />
+                    <androidx.constraintlayout.utils.widget.ImageFilterView
+                        android:id="@+id/main_img_status"
+                        android:layout_width="25dp"
+                        android:layout_height="25dp"
+                        android:layout_marginStart="25dp"
+                        android:layout_marginEnd="5dp"
+                        android:src="@drawable/ic_warn"
+                        app:tint="?attr/headerTextColor"
+                        tools:ignore="ContentDescription,ImageContrastCheck" />
 
-                    <TextView
-                        android:id="@+id/main_framework"
-                        android:layout_width="wrap_content"
+                    <LinearLayout
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginBottom="5dp"
-                        android:alpha="0.8"
-                        android:text="@string/main_framework"
-                        android:textColor="?attr/headerTextColor"
-                        android:textSize="13sp"
-                        android:visibility="gone"/>
+                        android:paddingLeft="20dp"
+                        android:paddingTop="10dp"
+                        android:paddingRight="20dp"
+                        android:paddingBottom="10dp">
 
-                    <TextView
-                        android:id="@+id/main_version"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginBottom="5dp"
-                        android:alpha="0.8"
-                        android:text="@string/main_version"
-                        android:textColor="?attr/headerTextColor"
-                        android:textSize="13sp"
-                        tools:ignore="TextContrastCheck" />
+                        <LinearLayout
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="5dp"
+                            android:gravity="center|start"
+                            android:orientation="vertical"
+                            tools:ignore="UselessParent">
 
-                    <TextView
-                        android:id="@+id/main_date"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:alpha="0.8"
-                        android:text="@string/main_version"
-                        android:textColor="?attr/headerTextColor"
-                        android:textSize="13sp"
-                        tools:ignore="TextContrastCheck" />
+                            <TextView
+                                android:id="@+id/main_status"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginBottom="5dp"
+                                android:text="@string/not_active"
+                                android:textColor="?attr/headerTextColor"
+                                android:textSize="18sp"
+                                tools:ignore="TextContrastCheck" />
+
+                            <TextView
+                                android:id="@+id/main_framework"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginBottom="5dp"
+                                android:alpha="0.8"
+                                android:text="@string/main_framework"
+                                android:textColor="?attr/headerTextColor"
+                                android:textSize="13sp"
+                                android:visibility="gone"/>
+
+                            <TextView
+                                android:id="@+id/main_version"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginBottom="5dp"
+                                android:alpha="0.8"
+                                android:text="@string/main_version"
+                                android:textColor="?attr/headerTextColor"
+                                android:textSize="13sp"
+                                tools:ignore="TextContrastCheck" />
+
+                            <TextView
+                                android:id="@+id/main_date"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:alpha="0.8"
+                                android:text="@string/main_version"
+                                android:textColor="?attr/headerTextColor"
+                                android:textSize="13sp"
+                                tools:ignore="TextContrastCheck" />
+                        </LinearLayout>
+                    </LinearLayout>
                 </LinearLayout>
-            </LinearLayout>
-        </LinearLayout>
 
                 <LinearLayout
                     android:id="@+id/dashboard_home_content"
@@ -172,6 +157,7 @@
                 android:layout_weight="1">
                 <ListView
                     android:id="@+id/app_list"
+                    android:clipToPadding="false"
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
                     android:divider="@null"
@@ -188,6 +174,7 @@
 
         <ScrollView
             android:id="@+id/dashboard_rules"
+            android:clipToPadding="false"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:visibility="gone">
@@ -200,6 +187,7 @@
 
         <ScrollView
             android:id="@+id/dashboard_account"
+            android:clipToPadding="false"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:visibility="gone">
@@ -209,12 +197,51 @@
                 android:layout_height="wrap_content"
                 android:orientation="vertical" />
         </ScrollView>
-    </FrameLayout>
+    </com.hujiayucc.hook.ui.dashboard.DashboardBody>
 
-    <com.google.android.material.bottomnavigation.BottomNavigationView
+    <com.hujiayucc.hook.ui.dashboard.DashboardTitleBar
+        android:id="@+id/app_bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:paddingHorizontal="20dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="8dp">
+
+        <com.google.android.material.appbar.MaterialToolbar
+            android:id="@+id/toolbar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="56dp"
+            android:background="@android:color/transparent"
+            android:paddingStart="0dp"
+            android:paddingEnd="6dp"
+            app:contentInsetStart="20dp"
+            app:contentInsetEnd="0dp"
+            app:titleTextAppearance="@style/TextAppearance.Material3.TitleLarge"
+            app:titleTextColor="@color/dashboard_tab_accent" />
+    </com.hujiayucc.hook.ui.dashboard.DashboardTitleBar>
+
+    <com.hujiayucc.hook.ui.dashboard.DashboardNavigationView
         android:id="@+id/dashboard_navigation"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:background="@android:color/transparent"
+        android:minHeight="64dp"
+        android:paddingHorizontal="22dp"
+        android:paddingTop="10dp"
+        android:paddingBottom="8dp"
+        app:elevation="0dp"
+        app:itemActiveIndicatorStyle="@null"
+        app:itemHorizontalTranslationEnabled="false"
+        app:itemIconSize="23dp"
+        app:itemIconTint="@color/dashboard_tab_tint"
+        app:itemRippleColor="@null"
+        app:itemTextColor="@color/dashboard_tab_tint"
+        app:itemTextAppearanceActiveBoldEnabled="false"
+        app:itemPaddingTop="10dp"
+        app:itemPaddingBottom="10dp"
         app:labelVisibilityMode="labeled"
         app:menu="@menu/dashboard_navigation" />
-</LinearLayout>
+</FrameLayout>

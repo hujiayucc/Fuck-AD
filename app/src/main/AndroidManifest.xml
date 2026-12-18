@@ -62,7 +62,7 @@
                 android:exported="true"
                 android:launchMode="singleTask"
                 android:theme="@style/Theme.XYHook.TaskRoot"
-                android:windowSoftInputMode="stateHidden"
+                android:windowSoftInputMode="stateHidden|adjustResize"
                 tools:ignore="Instantiatable">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
