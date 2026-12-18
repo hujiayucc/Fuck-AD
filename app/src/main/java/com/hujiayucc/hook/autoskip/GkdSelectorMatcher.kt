@@ -28,10 +28,10 @@ internal class GkdSelectorMatcher(
         region: AutoSkipRegion?
     ): GkdSelectorMatch {
         if (selectors.isEmpty()) return GkdSelectorMatch(null, attempted = false)
-        val nodeIndex = snapshot.nodeIndexOrNull() ?: return GkdSelectorMatch(null, attempted = false)
         var attempted = false
         selectors.forEach { selector ->
             val expression = expression(selector) ?: return@forEach
+            val nodeIndex = snapshot.nodeIndexOrNull() ?: return GkdSelectorMatch(null, attempted)
             attempted = true
             expression.match(nodeIndex).firstOrNull { ref ->
                 isUsable(ref.node, visible, region)
@@ -46,9 +46,10 @@ internal class GkdSelectorMatcher(
 
     fun hasAny(snapshot: GkdLegacySelectorSnapshot, selectors: List<String>): Boolean {
         if (selectors.isEmpty()) return false
-        val nodeIndex = snapshot.nodeIndexOrNull() ?: return false
         return selectors.any { selector ->
-            expression(selector)?.match(nodeIndex).orEmpty().isNotEmpty()
+            val expression = expression(selector) ?: return@any false
+            val nodeIndex = snapshot.nodeIndexOrNull() ?: return false
+            expression.match(nodeIndex).isNotEmpty()
         }
     }
 
@@ -74,10 +75,14 @@ internal data class GkdSelectorMatch(
     val attempted: Boolean
 )
 
-internal interface GkdLegacySelectorSnapshot
+internal interface GkdLegacySelectorSnapshot {
+    val incomplete: Boolean
+}
 
 private class GkdLegacySelectorSnapshotImpl(root: AccessibilityNodeInfo) : GkdLegacySelectorSnapshot {
-    val nodeIndex: GkdNodeIndex by lazy { GkdNodeIndex(root) }
+    private val index = lazy { GkdNodeIndex(root) }
+    val nodeIndex: GkdNodeIndex by index
+    override val incomplete: Boolean get() = index.isInitialized() && nodeIndex.incomplete
 }
 
 private fun GkdLegacySelectorSnapshot.nodeIndexOrNull(): GkdNodeIndex? {
@@ -85,6 +90,8 @@ private fun GkdLegacySelectorSnapshot.nodeIndexOrNull(): GkdNodeIndex? {
 }
 
 internal class GkdNodeIndex(root: AccessibilityNodeInfo) {
+    var incomplete = false
+        private set
     val nodes = ArrayList<GkdNodeRef>()
 
     init {
@@ -94,10 +101,16 @@ internal class GkdNodeIndex(root: AccessibilityNodeInfo) {
     private fun append(node: AccessibilityNodeInfo, parent: GkdNodeRef?, index: Int, depth: Int): GkdNodeRef {
         val ref = GkdNodeRef(node, parent, index, depth, nodes.size)
         nodes.add(ref)
-        if (nodes.size >= MAX_NODES) return ref
         for (childIndex in 0 until node.childCount) {
-            val child = node.getChild(childIndex) ?: continue
-            if (nodes.size >= MAX_NODES) break
+            if (nodes.size >= MAX_NODES) {
+                incomplete = true
+                break
+            }
+            val child = node.getChild(childIndex)
+            if (child == null) {
+                incomplete = true
+                continue
+            }
             ref.children.add(append(child, ref, childIndex, depth + 1))
         }
         return ref

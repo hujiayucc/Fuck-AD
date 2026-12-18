@@ -512,7 +512,7 @@ internal sealed class GkdValue {
             "clickable" -> BoolValue(node.isClickable)
             "focusable" -> BoolValue(node.isFocusable)
             "checkable" -> BoolValue(node.isCheckable)
-            "checked" -> BoolValue(node.isChecked)
+            "checked" -> node.gkdCheckedOrNull()?.let { BoolValue(it) } ?: NullValue
             "editable" -> BoolValue(node.isEditable)
             "longClickable" -> BoolValue(node.isLongClickable)
             "visibleToUser" -> BoolValue(node.isVisibleToUser)

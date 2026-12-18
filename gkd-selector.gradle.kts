@@ -1,5 +1,6 @@
 plugins {
-    id("org.jetbrains.kotlin.multiplatform")
+    alias(libs.plugins.kotlin.multiplatform)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 kotlin {
@@ -8,15 +9,14 @@ kotlin {
     sourceSets {
         all {
             languageSettings.optIn("kotlin.js.ExperimentalJsExport")
+            languageSettings.optIn("kotlin.js.ExperimentalJsStatic")
+            languageSettings.optIn("kotlin.js.ExperimentalJsCollectionsApi")
         }
-        commonMain {
+        commonTest {
             dependencies {
-            }
-        }
-        jvmTest {
-            dependencies {
-                implementation(libs.kotlinx.serialization.json)
                 implementation(libs.kotlin.test)
+                implementation(libs.kotlinx.serialization.json)
+                implementation(libs.json5)
             }
         }
     }
