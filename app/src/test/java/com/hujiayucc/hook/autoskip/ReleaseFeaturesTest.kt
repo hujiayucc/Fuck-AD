@@ -59,11 +59,17 @@ class ReleaseFeaturesTest {
     }
 
     @Test fun signedRulesRequireTrustedKeyExactVersionAndContent() {
-        val keys = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+        val ec = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+        val rsa = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+        verifySignedRules(ec, "SHA256withECDSA", rsa)
+        verifySignedRules(rsa, "SHA256withRSA", ec)
+    }
+
+    private fun verifySignedRules(keys: java.security.KeyPair, algorithm: String, other: java.security.KeyPair) {
         val pub = Base64.getEncoder().encodeToString(keys.public.encoded)
         val content = """[{"name":"测试"}]"""
         val hash = sha256(content)
-        val signature = Signature.getInstance("SHA256withECDSA").run {
+        val signature = Signature.getInstance(algorithm).run {
             initSign(keys.private)
             update("25\n$hash".toByteArray())
             Base64.getEncoder().encodeToString(sign())
@@ -74,6 +80,7 @@ class ReleaseFeaturesTest {
         reject { OfficialRules.verify(data,pub,26,null) }
         reject { OfficialRules.verify(data,pub,25,"different") }
         reject { OfficialRules.verify(data,"",0,null) }
+        reject { OfficialRules.verify(data,Base64.getEncoder().encodeToString(other.public.encoded),0,null) }
         reject { OfficialRules.verify(data.put("version",26),pub,0,null) }
         reject { OfficialRules.verify(data.put("version",25).put("content","[]"),pub,0,null) }
     }

@@ -22,6 +22,8 @@ Gradle 根据 [scopes.txt](app/src/main/xposed/scopes.txt) 生成 `META-INF/xpos
 
 正式构建需要在项目根目录配置未纳入版本控制的 `keystore.properties`，包含 `storeFile`、`storePassword`、`keyAlias` 和 `keyPassword`。密钥库文件必须存在，配置缺失会停止发布构建。请勿提交密钥或密码。
 
+官方订阅默认使用 [app/rule-public-key.txt](app/rule-public-key.txt) 中的公钥验签。构建时可用 `FKAD_RULE_PUBLIC_KEY` 覆盖，依次取非空的 Gradle 属性、环境变量和仓库文件。公钥须为 Base64 编码的 X.509 DER（EC P-256 或 RSA 2048–4096 位）。规则签名私钥只保存在服务端。更换公钥需要重新构建并分发客户端。
+
 ## 运行模型
 
 `ModuleMain.onPackageReady()` 会在目标应用进程就绪时执行：

@@ -22,6 +22,8 @@ import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
+import java.security.spec.InvalidKeySpecException
+import java.security.interfaces.RSAPublicKey
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 
@@ -50,8 +52,18 @@ internal object OfficialRules {
         require(version > 0 && version >= floor && (version != floor || hash == lastHash))
         require(hash == response.getString("sha256"))
         val decode = Base64.getDecoder()
-        val publicKey = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(decode.decode(key)))
-        val verifier = Signature.getInstance("SHA256withECDSA")
+        // Only the public key pinned at build time selects the verifier.
+        val spec = X509EncodedKeySpec(decode.decode(key))
+        val publicKey = try {
+            KeyFactory.getInstance("EC").generatePublic(spec)
+        } catch (_: InvalidKeySpecException) {
+            KeyFactory.getInstance("RSA").generatePublic(spec)
+        }
+        val algorithm = if (publicKey is RSAPublicKey) {
+            require(publicKey.modulus.bitLength() in 2048..4096)
+            "SHA256withRSA"
+        } else "SHA256withECDSA"
+        val verifier = Signature.getInstance(algorithm)
         verifier.initVerify(publicKey)
         verifier.update("$version\n$hash".toByteArray())
         require(verifier.verify(decode.decode(response.getString("signature"))))

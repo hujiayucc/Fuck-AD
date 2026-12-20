@@ -1,6 +1,5 @@
 import com.android.build.api.artifact.SingleArtifact
 import com.android.build.api.variant.BuiltArtifactsLoader
-import com.android.build.api.variant.FilterConfiguration
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
@@ -18,6 +17,8 @@ import org.gradle.api.tasks.TaskAction
 import java.security.AlgorithmParameters
 import java.security.KeyFactory
 import java.security.interfaces.ECPublicKey
+import java.security.interfaces.RSAPublicKey
+import java.security.spec.InvalidKeySpecException
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.ECParameterSpec
 import java.security.spec.X509EncodedKeySpec
@@ -33,21 +34,37 @@ kotlin {
     jvmToolchain(17)
 }
 
-// An absent trust anchor keeps the official feed disabled. Invalid keys must never ship.
+// Pin the official feed key at build time. The server only supplies signed rule data.
+val rulePublicKey = providers.gradleProperty("FKAD_RULE_PUBLIC_KEY").filter { it.isNotBlank() }
+    .orElse(providers.environmentVariable("FKAD_RULE_PUBLIC_KEY").filter { it.isNotBlank() })
+    .orElse(providers.fileContents(layout.projectDirectory.file("rule-public-key.txt")).asText)
+    .get().trim()
+
 fun validateRulePublicKey(value: String) {
-    if (value.isEmpty()) return
+    require(value.isNotEmpty()) { "The official rule verification public key is empty" }
     val valid = runCatching {
         val encoded = Base64.getDecoder().decode(value)
-        val key = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(encoded)) as ECPublicKey
-        val expected = AlgorithmParameters.getInstance("EC").apply {
-            init(ECGenParameterSpec("secp256r1"))
-        }.getParameterSpec(ECParameterSpec::class.java)
-        val actual = key.params
-        actual.curve == expected.curve && actual.generator == expected.generator &&
-            actual.order == expected.order && actual.cofactor == expected.cofactor &&
-            key.encoded.contentEquals(encoded) && Base64.getEncoder().encodeToString(encoded) == value
+        val spec = X509EncodedKeySpec(encoded)
+        val key = try {
+            KeyFactory.getInstance("EC").generatePublic(spec)
+        } catch (_: InvalidKeySpecException) {
+            KeyFactory.getInstance("RSA").generatePublic(spec)
+        }
+        val supported = when (key) {
+            is ECPublicKey -> {
+                val expected = AlgorithmParameters.getInstance("EC").apply {
+                    init(ECGenParameterSpec("secp256r1"))
+                }.getParameterSpec(ECParameterSpec::class.java)
+                val actual = key.params
+                actual.curve == expected.curve && actual.generator == expected.generator &&
+                    actual.order == expected.order && actual.cofactor == expected.cofactor
+            }
+            is RSAPublicKey -> key.modulus.bitLength() in 2048..4096
+            else -> false
+        }
+        supported && key.encoded.contentEquals(encoded) && Base64.getEncoder().encodeToString(encoded) == value
     }.getOrDefault(false)
-    require(valid) { "FKAD_RULE_PUBLIC_KEY must be a Base64 X.509 DER public key on P-256" }
+    require(valid) { "FKAD_RULE_PUBLIC_KEY must be a Base64 X.509 DER public key (EC P-256 or RSA 2048–4096)" }
 }
 
 val keystorePropertiesFile = rootProject.file("keystore.properties")
@@ -190,16 +207,12 @@ abstract class VerifyXposedApkTask : DefaultTask() {
         val builtArtifacts = checkNotNull(builtArtifactsLoader.get().load(apkDirectory.get())) {
             "Unable to load APK output metadata from ${apkDirectory.get().asFile}"
         }
-        val allAbis = supportedAbis.get()
-        val apks = builtArtifacts.elements.map { output ->
-            val abi = output.filters.singleOrNull { it.filterType == FilterConfiguration.FilterType.ABI }
-                ?.identifier ?: "universal"
-            abi to output.path.toFile()
+        val output = checkNotNull(builtArtifacts.elements.singleOrNull()) {
+            "Expected one APK for ${builtArtifacts.variantName}, found ${builtArtifacts.elements.size}"
         }
-        val packagedAbis = apks.map { it.first }
-        check(packagedAbis.sorted() == (allAbis + "universal").sorted()) {
-            "Unexpected APK outputs for ${builtArtifacts.variantName}: $packagedAbis"
-        }
+        check(output.filters.isEmpty()) { "Expected an unfiltered APK, found ${output.filters}" }
+        val apk = output.path.toFile()
+        val expectedAbis = supportedAbis.get()
 
         val expectedJavaInit = javaInitFile.get().asFile.readText(Charsets.UTF_8)
         val moduleEntries = expectedJavaInit.lineSequence()
@@ -237,41 +250,38 @@ abstract class VerifyXposedApkTask : DefaultTask() {
             "Xposed staticScope must be false"
         }
 
-        apks.forEach { (abi, apk) ->
-            check(apk.isFile) { "APK output metadata references a missing file: $apk" }
-            ZipFile(apk).use { zip ->
-                val expectedAbis = if (abi == "universal") allAbis else setOf(abi)
-                val nativeAbis = zip.entries().asSequence()
-                    .map { it.name }
-                    .filter { it.startsWith("lib/") && it.endsWith(".so") }
-                    .map { it.substringAfter('/').substringBefore('/') }
-                    .toSet()
-                check(nativeAbis == expectedAbis) {
-                    "$apk contains native libraries for $nativeAbis, expected $expectedAbis"
+        check(apk.isFile) { "APK output metadata references a missing file: $apk" }
+        ZipFile(apk).use { zip ->
+            val nativeAbis = zip.entries().asSequence()
+                .map { it.name }
+                .filter { it.startsWith("lib/") && it.endsWith(".so") }
+                .map { it.substringAfter('/').substringBefore('/') }
+                .toSet()
+            check(nativeAbis == expectedAbis) {
+                "$apk contains native libraries for $nativeAbis, expected $expectedAbis"
+            }
+            expectedAbis.forEach { target ->
+                check((zip.getEntry("lib/$target/libdexkit.so")?.size ?: 0L) > 0L) {
+                    "$apk is missing DexKit for $target"
                 }
-                expectedAbis.forEach { target ->
-                    check((zip.getEntry("lib/$target/libdexkit.so")?.size ?: 0L) > 0L) {
-                        "$apk is missing DexKit for $target"
-                    }
+            }
+            listOf("AndroidManifest.xml", "resources.arsc").forEach { entryName ->
+                check(zip.getEntry(entryName)?.size?.let { it > 0L } == true) {
+                    "$apk is missing required Android package entry $entryName"
                 }
-                listOf("AndroidManifest.xml", "resources.arsc").forEach { entryName ->
-                    check(zip.getEntry(entryName)?.size?.let { it > 0L } == true) {
-                        "$apk is missing required Android package entry $entryName"
-                    }
+            }
+            expectedEntries.forEach { (entryName, expectedContent) ->
+                val entries = zip.entries().asSequence()
+                    .filter { !it.isDirectory && it.name == entryName }
+                    .toList()
+                check(entries.size == 1) {
+                    "$apk must contain exactly one $entryName, found ${entries.size}"
                 }
-                expectedEntries.forEach { (entryName, expectedContent) ->
-                    val entries = zip.entries().asSequence()
-                        .filter { !it.isDirectory && it.name == entryName }
-                        .toList()
-                    check(entries.size == 1) {
-                        "$apk must contain exactly one $entryName, found ${entries.size}"
-                    }
-                    val actualContent = zip.getInputStream(entries.single())
-                        .bufferedReader(Charsets.UTF_8)
-                        .use { it.readText() }
-                    check(actualContent == expectedContent) {
-                        "$entryName in $apk does not match its configured source"
-                    }
+                val actualContent = zip.getInputStream(entries.single())
+                    .bufferedReader(Charsets.UTF_8)
+                    .use { it.readText() }
+                check(actualContent == expectedContent) {
+                    "$entryName in $apk does not match its configured source"
                 }
             }
         }
@@ -319,23 +329,12 @@ android {
         targetSdk = 37
         versionCode = 10800
         versionName = "3.0.8"
-        val rulesKey = providers.gradleProperty("FKAD_RULE_PUBLIC_KEY")
-            .orElse(providers.environmentVariable("FKAD_RULE_PUBLIC_KEY")).getOrElse("").trim()
-        validateRulePublicKey(rulesKey)
-        buildConfigField("String", "RULE_PUBLIC_KEY", "\"$rulesKey\"")
+        validateRulePublicKey(rulePublicKey)
+        buildConfigField("String", "RULE_PUBLIC_KEY", "\"$rulePublicKey\"")
         buildConfigField("Long", "BUILD_TIME", "${buildTimeMillis}L")
 
+        ndk { abiFilters += apkAbis }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    }
-
-    splits {
-        abi {
-            isEnable = true
-            reset()
-            include(*apkAbis.toTypedArray())
-            // Existing update channels and older clients use a single APK URL.
-            isUniversalApk = true
-        }
     }
 
     // Per-app language selection must also work after installing from a bundle.

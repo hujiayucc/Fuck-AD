@@ -23,6 +23,8 @@ Gradle generates `META-INF/xposed/scope.list` from [scopes.txt](app/src/main/xpo
 
 Release packaging requires an untracked `keystore.properties` at the repository root with `storeFile`, `storePassword`, `keyAlias` and `keyPassword`. The keystore must exist. Missing configuration stops the build. Keep credentials and signing keys out of version control.
 
+The official subscription uses the public key in [app/rule-public-key.txt](app/rule-public-key.txt) by default. The build checks the `FKAD_RULE_PUBLIC_KEY` Gradle property, then the environment variable of the same name, then the file, skipping blank overrides. Use a Base64-encoded X.509 DER public key (EC P-256 or RSA 2048–4096 bits). Keep the signing private key on the server. Distribute a new client build when rotating the public key.
+
 ## Runtime Model
 
 `ModuleMain.onPackageReady()` runs when a target app process is ready:
