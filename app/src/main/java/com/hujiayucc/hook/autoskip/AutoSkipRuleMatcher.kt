@@ -33,8 +33,10 @@ class AutoSkipRuleMatcher(
 
     fun findMatch(root: AccessibilityNodeInfo, rules: List<AutoSkipRule>): AutoSkipMatchResult? {
         val selectorSnapshot = gkdMatcher.snapshot(root)
+        val packageName = root.packageName?.toString()
         var nodeSnapshot: AutoSkipNodeSnapshot? = null
         rules.forEach { rule ->
+            if (!rule.match.allowsPackage(packageName)) return@forEach
             findGkdMatchingNode(root, selectorSnapshot, rule)?.let { selectorMatch ->
                 if (selectorMatch.node != null) {
                     // A splash button can sit inside a larger clickable ad. Do not probe the card.
@@ -58,6 +60,7 @@ class AutoSkipRuleMatcher(
     /** Verification checks the target itself, without resolving another tap point. */
     fun targetVisible(root: AccessibilityNodeInfo, rule: AutoSkipRule): Boolean? {
         if (!root.isVisibleToUser || root.childCount == 0) return null
+        if (!rule.match.allowsPackage(root.packageName?.toString())) return false
         val selectors = gkdMatcher.snapshot(root)
         val match = findGkdMatchingNode(root, selectors, rule)
         if (match?.node != null) return true
@@ -73,15 +76,30 @@ class AutoSkipRuleMatcher(
         snapshot: GkdSelectorSnapshot,
         rule: AutoSkipRule
     ): GkdSelectorMatch? {
-        if (rule.match.gkdSelectors.isEmpty() && rule.match.excludeGkdSelectors.isEmpty()) return null
-        if (gkdMatcher.hasAny(snapshot, rule.match.excludeGkdSelectors)) return GkdSelectorMatch(null, attempted = true)
-        val result = gkdMatcher.findFirst(snapshot, rule.match.gkdSelectors, rule.match.visible, rule.match.region)
+        val match = rule.match
+        val hasSelectorConditions = match.requiredGkdSelectors.isNotEmpty() || match.anyGkdSelectors.isNotEmpty()
+        val officialOnly = hasSelectorConditions || match.hasPackageScope
+        if (officialOnly) {
+            val conditionsMatch = gkdMatcher.meetsConditions(
+                snapshot, match.requiredGkdSelectors, match.anyGkdSelectors, match.excludeGkdSelectors
+            )
+            if (!conditionsMatch) {
+                return GkdSelectorMatch(null, attempted = true)
+            }
+            if (match.gkdSelectors.isEmpty() && !hasSelectorConditions) return null
+        } else {
+            if (match.gkdSelectors.isEmpty() && match.excludeGkdSelectors.isEmpty()) return null
+            if (gkdMatcher.hasAny(snapshot, match.excludeGkdSelectors)) return GkdSelectorMatch(null, attempted = true)
+        }
+
+        val result = gkdMatcher.findFirst(snapshot, match.gkdSelectors, match.visible, match.region, allowLegacy = !officialOnly)
         if (!rule.isBuiltinSkip || root.packageName?.toString() != XIAOMI_MARKET) return result
         if (result.node != null) {
             // Market also uses the exact word "跳过" for setup and update choices.
             val id = result.node.viewIdResourceName?.substringAfterLast('/')
             return if (id in MARKET_SETUP_IDS) GkdSelectorMatch(null, attempted = true) else result
         }
+        if (officialOnly) return result
 
         // MiMo draws the label inside a custom view. Other "skip" ids can belong to install/setup screens.
         val countdown = gkdMatcher.findFirst(snapshot, MARKET_SPLASH_SELECTORS, visible = true, region = null)

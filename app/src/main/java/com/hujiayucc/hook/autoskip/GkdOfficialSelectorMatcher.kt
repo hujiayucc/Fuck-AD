@@ -22,13 +22,15 @@ internal class GkdOfficialSelectorMatcher(
         region: AutoSkipRegion?
     ): GkdSelectorMatch = findFirst(snapshot(root), selectors, visible, region)
 
+    @JvmOverloads
     fun findFirst(
         snapshot: GkdSelectorSnapshot,
         selectors: List<String>,
         visible: Boolean,
-        region: AutoSkipRegion?
+        region: AutoSkipRegion?,
+        allowLegacy: Boolean = true
     ): GkdSelectorMatch {
-        var attempted = false
+        var attempted = !allowLegacy
         for (raw in selectors) {
             val source = raw.trim()
             if (source.isEmpty()) continue
@@ -36,7 +38,7 @@ internal class GkdOfficialSelectorMatcher(
                 attempted = true
                 val node = snapshot.firstMatch(selector) { isUsable(it, visible, region) }
                 GkdSelectorMatch(node, attempted = true)
-            } ?: fallback.findFirst(snapshot.legacy, listOf(source), visible, region)
+            } ?: if (allowLegacy) fallback.findFirst(snapshot.legacy, listOf(source), visible, region) else continue
             if (match.node != null) return match
             attempted = attempted || match.attempted
         }
@@ -54,6 +56,24 @@ internal class GkdOfficialSelectorMatcher(
             queryOfficial(source) { snapshot.firstMatch(it) { true } != null }
                 ?: fallback.hasAny(snapshot.legacy, listOf(source))
         }
+    }
+
+    fun meetsConditions(
+        snapshot: GkdSelectorSnapshot,
+        required: List<String>,
+        any: List<String>,
+        excluded: List<String>
+    ): Boolean {
+        if (!required.all { hasOfficialMatch(snapshot, it) == true }) return false
+        if (any.isNotEmpty() && any.none { hasOfficialMatch(snapshot, it) == true }) return false
+        if (excluded.isEmpty()) return true
+        return excluded.all { hasOfficialMatch(snapshot, it) == false } && !snapshot.incomplete
+    }
+
+    private fun hasOfficialMatch(snapshot: GkdSelectorSnapshot, source: String): Boolean? {
+        val selector = source.trim()
+        if (selector.isEmpty()) return null
+        return queryOfficial(selector) { snapshot.firstMatch(it) { true } != null }
     }
 
     // A valid selector that missed must not be retried under looser legacy semantics.

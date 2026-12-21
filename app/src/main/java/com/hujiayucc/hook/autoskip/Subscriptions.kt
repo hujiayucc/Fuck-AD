@@ -6,6 +6,7 @@ import androidx.core.content.edit
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.CancellationSignal
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
@@ -28,17 +29,24 @@ import java.util.Base64
 import java.util.concurrent.TimeUnit
 
 internal const val OFFICIAL_URL = "https://fkad.hujiayucc.cn/v5/rules/latest"
+internal const val MAX_RULE_BYTES = 10 * 1024 * 1024
 
-internal fun InputStream.limitedText(limit: Int): String {
+internal fun InputStream.limitedText(
+    limit: Int,
+    tooLarge: String = "Document too large",
+    cancellation: CancellationSignal? = null
+): String {
     val out = ByteArrayOutputStream()
     val buf = ByteArray(16384)
     while (true) {
+        cancellation?.throwIfCanceled()
         val count = read(buf)
         if (count < 0) break
-        require(out.size() + count <= limit) { "Document too large" }
+        require(out.size() + count <= limit) { tooLarge }
         out.write(buf, 0, count)
     }
-    return out.toString("UTF-8")
+    cancellation?.throwIfCanceled()
+    return out.toByteArray().decodeToString(throwOnInvalidSequence = true)
 }
 
 internal fun sha256(text: String): String = MessageDigest.getInstance("SHA-256")
@@ -104,14 +112,16 @@ internal class RuleHistory(context: Context, private val id: String) {
     fun clear() = versions().forEach { AutoSkipAtomicFile.delete(file(it)) }
 }
 
-internal fun conflicts(rules: List<AutoSkipRule>): List<String> {
+internal fun conflicts(rules: List<AutoSkipRule>, limit: Int = Int.MAX_VALUE): List<String> {
     val ids = HashSet<String>()
     val matchers = HashMap<Triple<String,String,AutoSkipMatch>, String>()
     return buildList {
         for (rule in rules) {
-            if (!ids.add(rule.id)) add("ID · ${rule.id}")
+            if (size >= limit) break
+            if (!ids.add(rule.id)) add("ID · ${rule.id.take(160)}")
+            if (size >= limit) break
             val first = matchers.putIfAbsent(Triple(rule.packageName,rule.activity,rule.match),rule.id)
-            if (first != null && first != rule.id) add("${rule.packageName} · $first / ${rule.id}")
+            if (first != null && first != rule.id) add("${rule.packageName.take(128)} · ${first.take(160)} / ${rule.id.take(160)}")
         }
     }
 }

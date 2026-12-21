@@ -454,6 +454,8 @@ dependencies {
     implementation(libs.rxjava)
     implementation(libs.rxandroid)
     implementation(libs.dexkit)
+    implementation(libs.json5)
+    implementation(libs.kotlinx.serialization.json)
     implementation(project(":author"))
     implementation(project(":gkd-selector"))
 

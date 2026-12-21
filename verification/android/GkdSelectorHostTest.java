@@ -146,8 +146,135 @@ public class GkdSelectorHostTest {
         JSONObject match = new JSONObject().put("matches", new JSONArray().put(selector))
                 .put("text", new JSONArray().put("跳过"));
         if (!exclude.isEmpty()) match.put("excludeMatches", new JSONArray().put(exclude));
+        return rule(id, match);
+    }
+
+    private static AutoSkipRule rule(String id, JSONObject match) throws JSONException {
         return AutoSkipRule.Companion.fromJson(new JSONObject().put("id", id).put("match", match),
                 AutoSkipRuleSource.SUBSCRIPTION, "fixture");
+    }
+
+    @Test public void everyRequiredSelectorAndOneAlternativeMustMatchBeforeSelectingTheTarget()
+            throws JSONException {
+        AutoSkipRuleMatcher engine = new AutoSkipRuleMatcher(1000, 2000);
+        AutoSkipRule rule = rule("guarded", new JSONObject()
+                .put("gkdSelectors", new JSONArray(List.of("[vid='skip']")))
+                .put("requiredGkdSelectors", new JSONArray(List.of("[vid='marker']", "[vid='details']")))
+                .put("anyGkdSelectors", new JSONArray(List.of("[vid='first']", "[vid='second']")))
+                .put("excludeGkdSelectors", new JSONArray(List.of("[vid='blocked']")))
+                .put("text", new JSONArray(List.of("跳过"))));
+        AccessibilityNodeInfo root = node("FrameLayout", "root", "", button("skip"));
+
+        assertNull(engine.findMatch(root, List.of(rule)));
+        assertEquals(Boolean.FALSE, engine.targetVisible(root, rule));
+        shadowOf(root).addChild(node("TextView", "marker", "广告"));
+        shadowOf(root).addChild(node("TextView", "second", ""));
+        assertNull(engine.findMatch(root, List.of(rule)));
+
+        shadowOf(root).addChild(node("TextView", "details", ""));
+        assertEquals(PREFIX + "skip",
+                engine.findMatch(root, List.of(rule)).getNode().getViewIdResourceName());
+        assertEquals(Boolean.TRUE, engine.targetVisible(root, rule));
+        shadowOf(root).addChild(node("TextView", "blocked", ""));
+        assertNull(engine.findMatch(root, List.of(rule)));
+
+        AccessibilityNodeInfo noAlternatives = node("FrameLayout", "root", "", button("skip"),
+                node("TextView", "marker", "广告"), node("TextView", "details", ""));
+        assertNull(engine.findMatch(noAlternatives, List.of(rule)));
+        assertEquals(Boolean.FALSE, engine.targetVisible(noAlternatives, rule));
+    }
+
+    @Test public void constrainedRulesRejectInvalidExclusionsAndKeepTargetMissesStrict() throws JSONException {
+        AutoSkipRuleMatcher engine = new AutoSkipRuleMatcher(1000, 2000);
+        AccessibilityNodeInfo root = node("FrameLayout", "root", "", button("skip"),
+                node("TextView", "marker", "广告"));
+        String legacyOnly = "[text=='跳过']";
+        assertNotNull(engine.findMatch(root, List.of(rule("legacy", legacyOnly, ""))));
+
+        JSONObject match = new JSONObject()
+                .put("requiredGkdSelectors", new JSONArray(List.of("[vid='marker']")))
+                .put("text", new JSONArray(List.of("跳过")));
+        for (String target : List.of(legacyOnly, "[vid='missing']", "")) {
+            match.put("gkdSelectors", new JSONArray(List.of(target)));
+            AutoSkipRule strict = rule("strict", match);
+            assertNull(target, engine.findMatch(root, List.of(strict)));
+            assertEquals(target, Boolean.FALSE, engine.targetVisible(root, strict));
+        }
+        match.remove("gkdSelectors");
+        assertNull(engine.findMatch(root, List.of(rule("no-target", match))));
+
+        match.put("gkdSelectors", new JSONArray(List.of("[vid='skip']")));
+        for (String invalid : List.of("[text=", "")) {
+            match.put("excludeGkdSelectors", new JSONArray(List.of(invalid)));
+            assertNull(engine.findMatch(root, List.of(rule("bad-exclusion", match))));
+        }
+    }
+
+    @Test @Config(shadows = CountingNode.class)
+    public void unreadableNodesCannotEstablishThatAConstrainedRuleHasNoExclusion() throws JSONException {
+        AutoSkipRuleMatcher engine = new AutoSkipRuleMatcher(1000, 2000);
+        AccessibilityNodeInfo root = node("FrameLayout", "root", "", button("skip"),
+                node("TextView", "marker", "广告"), node("TextView", "ordinary", ""));
+        AutoSkipRule guarded = rule("guarded", new JSONObject()
+                .put("gkdSelectors", new JSONArray(List.of("[vid='skip']")))
+                .put("requiredGkdSelectors", new JSONArray(List.of("[vid='marker']")))
+                .put("excludeGkdSelectors", new JSONArray(List.of("[vid='blocked']"))));
+        CountingNode counter = Shadow.extract(root);
+        counter.unavailable = 2;
+        assertNull(engine.findMatch(root, List.of(guarded)));
+        assertNull(engine.targetVisible(root, guarded));
+        counter.unavailable = -1;
+        assertNotNull(engine.findMatch(root, List.of(guarded)));
+        assertEquals(Boolean.TRUE, engine.targetVisible(root, guarded));
+    }
+
+    @Test public void packageScopeAndSelectorConditionsSurviveRuleJsonRoundTrips() throws JSONException {
+        String pkg = "sample.app";
+        List<String> required = List.of("[vid='marker']");
+        List<String> any = List.of("[vid='first']", "[vid='second']");
+        JSONObject match = new JSONObject()
+                .put("gkdSelectors", new JSONArray(List.of("[vid='skip']")))
+                .put("requiredGkdSelectors", new JSONArray(required))
+                .put("anyGkdSelectors", new JSONArray(any))
+                .put("excludedPackages", new JSONArray(List.of("blocked.app")));
+        AutoSkipRule unbounded = rule("unbounded", match);
+        assertNull(roundTrip(unbounded).getMatch().getAllowedPackages());
+        assertTrue(unbounded.appliesTo("other.app", null));
+        assertFalse(unbounded.appliesTo("blocked.app", null));
+
+        match.put("allowedPackages", new JSONArray());
+        AutoSkipRule none = roundTrip(rule("none", match));
+        assertEquals(List.of(), none.getMatch().getAllowedPackages());
+        assertFalse(none.appliesTo(pkg, null));
+
+        List<String> allowed = List.of(pkg, "blocked.app");
+        match.put("allowedPackages", new JSONArray(allowed));
+        AutoSkipRule scoped = roundTrip(rule("scoped", match));
+        assertEquals(required, scoped.getMatch().getRequiredGkdSelectors());
+        assertEquals(any, scoped.getMatch().getAnyGkdSelectors());
+        assertEquals(allowed, scoped.getMatch().getAllowedPackages());
+        assertEquals(List.of("blocked.app"), scoped.getMatch().getExcludedPackages());
+        assertTrue(scoped.appliesTo(pkg, null));
+        assertFalse(scoped.appliesTo("blocked.app", null));
+        assertFalse(scoped.appliesTo("other.app", null));
+
+        AutoSkipRule specific = AutoSkipRule.Companion.fromJson(scoped.toJson().put("packageName", "other.app"),
+                AutoSkipRuleSource.SUBSCRIPTION, "fixture");
+        assertFalse(specific.appliesTo(pkg, null));
+        assertFalse(specific.appliesTo("other.app", null));
+
+        AutoSkipRuleMatcher engine = new AutoSkipRuleMatcher(1000, 2000);
+        AccessibilityNodeInfo root = node("FrameLayout", "root", "", button("skip"),
+                node("TextView", "marker", "广告"), node("TextView", "second", ""));
+        assertNull(engine.findMatch(root, List.of(none)));
+        assertNotNull(engine.findMatch(root, List.of(scoped)));
+        root.setPackageName("blocked.app");
+        assertNull(engine.findMatch(root, List.of(scoped)));
+        assertEquals(Boolean.FALSE, engine.targetVisible(root, scoped));
+    }
+
+    private static AutoSkipRule roundTrip(AutoSkipRule rule) throws JSONException {
+        return AutoSkipRule.Companion.fromJson(new JSONObject(rule.toJson().toString()), rule.getSource(), rule.getSourceId());
     }
 
     @Test public void builtInCountdownMatchesTextOrDescriptionWithoutMatchingLongerPhrases() {

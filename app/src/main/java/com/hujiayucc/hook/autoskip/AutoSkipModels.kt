@@ -45,7 +45,8 @@ data class AutoSkipRule(
     private val matchesAllActivities = activity == "*" || activityValues.isEmpty()
 
     fun appliesTo(packageName: String, className: String?): Boolean {
-        val packageMatches = this.packageName == "*" || this.packageName == packageName
+        val packageMatches = (this.packageName == "*" || this.packageName == packageName) &&
+            match.allowsPackage(packageName)
         val activityMatches = matchesAllActivities || activityValues.any { value ->
             className.orEmpty().contains(value)
         }
@@ -102,7 +103,7 @@ data class AutoSkipRule(
     }
 }
 
-data class AutoSkipMatch(
+data class AutoSkipMatch @JvmOverloads constructor(
     val text: List<String> = emptyList(),
     val desc: List<String> = emptyList(),
     val resourceId: List<String> = emptyList(),
@@ -113,7 +114,11 @@ data class AutoSkipMatch(
     val gkdSelectors: List<String> = emptyList(),
     val excludeGkdSelectors: List<String> = emptyList(),
     val visible: Boolean = true,
-    val region: AutoSkipRegion? = null
+    val region: AutoSkipRegion? = null,
+    val requiredGkdSelectors: List<String> = emptyList(),
+    val anyGkdSelectors: List<String> = emptyList(),
+    val allowedPackages: List<String>? = null,
+    val excludedPackages: List<String> = emptyList()
 ) {
     val normalizedText = text.normalizedPatterns()
     val normalizedDesc = desc.normalizedPatterns()
@@ -122,6 +127,15 @@ data class AutoSkipMatch(
     val normalizedExcludeText = excludeText.normalizedPatterns()
     val normalizedExcludeDesc = excludeDesc.normalizedPatterns()
     val normalizedExcludeResourceId = excludeResourceId.normalizedPatterns()
+
+    internal val hasPackageScope: Boolean
+        get() = allowedPackages != null || excludedPackages.isNotEmpty()
+
+    internal fun allowsPackage(packageName: String?): Boolean {
+        if (!hasPackageScope) return true
+        if (packageName.isNullOrEmpty()) return false
+        return (allowedPackages == null || packageName in allowedPackages) && packageName !in excludedPackages
+    }
 
     fun toJson(): JSONObject {
         return JSONObject().apply {
@@ -134,6 +148,10 @@ data class AutoSkipMatch(
             put("excludeResourceId", JSONArray(excludeResourceId))
             put("gkdSelectors", JSONArray(gkdSelectors))
             put("excludeGkdSelectors", JSONArray(excludeGkdSelectors))
+            put("requiredGkdSelectors", JSONArray(requiredGkdSelectors))
+            put("anyGkdSelectors", JSONArray(anyGkdSelectors))
+            allowedPackages?.let { put("allowedPackages", JSONArray(it)) }
+            put("excludedPackages", JSONArray(excludedPackages))
             put("visible", visible)
             region?.let { put("bounds", it.toJson()) }
         }
@@ -141,6 +159,16 @@ data class AutoSkipMatch(
 
     companion object {
         fun fromJson(obj: JSONObject): AutoSkipMatch {
+            val requiredSelectors = obj.optSelectorConditions("requiredGkdSelectors")
+            val anySelectors = obj.optSelectorConditions("anyGkdSelectors")
+            val allowedPackages = if (obj.isNull("allowedPackages")) null else obj.optStringList("allowedPackages")
+            val excludedPackages = obj.optStringList("excludedPackages")
+            val strictSelectors = requiredSelectors.isNotEmpty() || anySelectors.isNotEmpty() ||
+                allowedPackages != null || excludedPackages.isNotEmpty()
+            fun selectors(vararg keys: String): List<String> = keys.flatMap { key ->
+                if (strictSelectors) obj.optSelectorConditions(key) else obj.optStringList(key)
+            }
+
             return AutoSkipMatch(
                 text = obj.optStringList("text"),
                 desc = obj.optStringList("desc"),
@@ -149,10 +177,14 @@ data class AutoSkipMatch(
                 excludeText = obj.optStringList("excludeText"),
                 excludeDesc = obj.optStringList("excludeDesc"),
                 excludeResourceId = obj.optStringList("excludeResourceId"),
-                gkdSelectors = obj.optStringList("gkdSelectors") + obj.optStringList("selector") + obj.optStringList("matches"),
-                excludeGkdSelectors = obj.optStringList("excludeGkdSelectors") + obj.optStringList("excludeSelector") + obj.optStringList("excludeMatches"),
+                gkdSelectors = selectors("gkdSelectors", "selector", "matches"),
+                excludeGkdSelectors = selectors("excludeGkdSelectors", "excludeSelector", "excludeMatches"),
                 visible = obj.optBoolean("visible", true),
-                region = obj.optJSONObject("bounds")?.let { AutoSkipRegion.fromJson(it) }
+                region = obj.optJSONObject("bounds")?.let { AutoSkipRegion.fromJson(it) },
+                requiredGkdSelectors = requiredSelectors,
+                anyGkdSelectors = anySelectors,
+                allowedPackages = allowedPackages,
+                excludedPackages = excludedPackages
             )
         }
     }
@@ -245,13 +277,14 @@ data class AutoSkipRegion(
     }
 }
 
-data class AutoSkipRuleSourceConfig(
+data class AutoSkipRuleSourceConfig @JvmOverloads constructor(
     val id: String,
     val url: String,
     val enabled: Boolean,
     val lastUpdateTime: Long,
     val lastResult: String,
-    val cacheFile: String = ""
+    val cacheFile: String = "",
+    val name: String = ""
 ) {
     fun toJson(): JSONObject {
         return JSONObject().apply {
@@ -261,10 +294,20 @@ data class AutoSkipRuleSourceConfig(
             put("lastUpdateTime", lastUpdateTime)
             put("lastResult", lastResult)
             put("cacheFile", cacheFile)
+            put("name", name)
         }
     }
 
     companion object {
+        private const val MAX_NAME_LENGTH = 120
+        private val NAME_WHITESPACE = Regex("[\\p{Z}\\p{Cc}]+")
+
+        internal fun normalizeName(value: Any?): String {
+            val name = value as? String ?: return ""
+            return name.replace(NAME_WHITESPACE, " ").trimStart().take(MAX_NAME_LENGTH)
+                .dropLastWhile { it == ' ' || it.isHighSurrogate() }
+        }
+
         fun fromJson(obj: JSONObject): AutoSkipRuleSourceConfig? {
             val id = obj.optString("id")
             val url = obj.optString("url")
@@ -275,7 +318,8 @@ data class AutoSkipRuleSourceConfig(
                 enabled = obj.optBoolean("enabled", true),
                 lastUpdateTime = obj.optLong("lastUpdateTime", 0L),
                 lastResult = obj.optString("lastResult", ""),
-                cacheFile = obj.optString("cacheFile", "")
+                cacheFile = obj.optString("cacheFile", ""),
+                name = normalizeName(obj.opt("name"))
             )
         }
     }
@@ -283,6 +327,15 @@ data class AutoSkipRuleSourceConfig(
 
 private fun List<String>.normalizedPatterns(): List<String> {
     return map { it.trim() }.filter { it.isNotEmpty() }
+}
+
+private fun JSONObject.optSelectorConditions(key: String): List<String> {
+    return when (val value = opt(key)) {
+        null, JSONObject.NULL -> emptyList()
+        is JSONArray -> List(value.length()) { index -> (value.opt(index) as? String).orEmpty().trim() }
+        is String -> listOf(value.trim())
+        else -> listOf("")
+    }
 }
 
 private fun JSONObject.optStringList(key: String): List<String> {
