@@ -3,7 +3,6 @@ package com.hujiayucc.hook.ui.dashboard
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Rect
-import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -13,9 +12,9 @@ import android.view.accessibility.AccessibilityManager
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.navigation.NavigationBarView.OnItemSelectedListener
 
-/** Material handles ordinary taps, keyboard navigation and accessibility actions. */
+/** Touch slides start only on the active tab. Material handles clicks and accessibility actions. */
 class DashboardNavigationView(context: Context, attrs: AttributeSet?) : BottomNavigationView(context, attrs) {
-    private enum class Gesture { NATIVE, WAITING, SLIDING, CANCELLED }
+    private enum class Gesture { NATIVE, TAPPING, SLIDING, CANCELLED }
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val bounds = Rect()
@@ -28,7 +27,7 @@ class DashboardNavigationView(context: Context, attrs: AttributeSet?) : BottomNa
             }
             field = value
         }
-    private var downTime = 0L
+    private var tapTarget: View? = null
     private var downX = 0f
     private var downY = 0f
     internal var backdrop: DashboardBody? = null
@@ -74,36 +73,29 @@ class DashboardNavigationView(context: Context, attrs: AttributeSet?) : BottomNa
         return null
     }
 
-    private val beginSlide = Runnable {
-        if (gesture != Gesture.WAITING) return@Runnable
-        val tab = tabAt(downX, downY) ?: return@Runnable cancelGesture()
-        // End Material's pending click and tooltip before taking over the pointer stream.
-        cancelNativePress()
-        gesture = Gesture.SLIDING
-        preview = tab
-        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-        glass.show(downX, downY, tab.width)
-    }
-
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         val action = event.actionMasked
         if (action == MotionEvent.ACTION_DOWN) {
-            removeCallbacks(beginSlide)
-            preview = null
+            if (gesture != Gesture.NATIVE) cancelGesture()
             gesture = Gesture.NATIVE
-            // The scrolling page continues underneath the rail and the system gesture inset.
-            if (tabAt(event.x, event.y) == null) {
+            val tab = tabAt(event.x, event.y)
+            if (tab == null) {
+                // Keep touches in the floating margins and system inset off the page below.
                 gesture = Gesture.CANCELLED
-                return true
-            }
-            if (event.pointerCount == 1 && event.buttonState == 0 &&
+            } else if (event.pointerCount == 1 && event.buttonState == 0 &&
                 context.getSystemService(AccessibilityManager::class.java)?.isTouchExplorationEnabled != true
             ) {
-                downTime = event.downTime
-                downX = event.x
-                downY = event.y
-                gesture = Gesture.WAITING
-                postDelayed(beginSlide, ViewConfiguration.getLongPressTimeout().toLong())
+                if (tab.id == selectedItemId) {
+                    gesture = Gesture.SLIDING
+                    preview = tab
+                    glass.show(event.x, event.y, tab.width)
+                } else {
+                    // Keep the original target even on a long hold. Never promote a tap to a slide.
+                    gesture = Gesture.TAPPING
+                    tapTarget = tab
+                    downX = event.x
+                    downY = event.y
+                }
             }
         }
         if (gesture == Gesture.NATIVE) return super.dispatchTouchEvent(event)
@@ -112,67 +104,58 @@ class DashboardNavigationView(context: Context, attrs: AttributeSet?) : BottomNa
             cancelGesture()
             return true
         }
-        if (gesture == Gesture.WAITING) {
+        if (gesture == Gesture.TAPPING) {
             val dx = event.x - downX
             val dy = event.y - downY
-            if (dx * dx + dy * dy > touchSlop * touchSlop) {
+            val tab = tapTarget
+            if (tab == null || dx * dx + dy * dy > touchSlop * touchSlop || tabAt(event.x, event.y) !== tab) {
                 cancelGesture()
-                return true
-            }
-            if (action == MotionEvent.ACTION_UP) {
-                removeCallbacks(beginSlide)
+            } else if (action == MotionEvent.ACTION_UP) {
+                tapTarget = null
                 gesture = Gesture.NATIVE
+                tab.performClick()
             }
-            return super.dispatchTouchEvent(event)
-        }
-
-        if (action == MotionEvent.ACTION_MOVE) {
-            moveSlide(event.x, event.y)
-        } else if (action == MotionEvent.ACTION_UP) {
-            // Only a release over an enabled tab commits the selection.
-            val tab = tabAt(event.x, event.y)
-            if (tab == null) {
-                cancelGesture()
-                return true
-            }
-            preview = null
-            glass.hide(bounds.exactCenterX())
-            if (tab.id != selectedItemId) tab.performClick()
-            gesture = Gesture.NATIVE
+        } else if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP) {
+            trackSlide(event)
         }
         return true
     }
 
-    private fun moveSlide(x: Float, y: Float) {
+    private fun trackSlide(event: MotionEvent) {
         val strip = menuViewGroup
         if (!isEnabled || strip.width <= 0 || strip.height <= 0) return cancelGesture()
 
-        // Once held, follow horizontal movement even when the finger leaves the rail.
-        val dragX = x.coerceIn(strip.left.toFloat(), strip.right - 1f)
-        val dragY = y.coerceIn(strip.top.toFloat(), strip.bottom - 1f)
+        // Project both move and release onto the rail, even when the finger is far above it.
+        val dragX = event.x.coerceIn(strip.left.toFloat(), strip.right - 1f)
         val tab = tabAt(dragX, (strip.top + strip.bottom) / 2f)
+        if (event.actionMasked == MotionEvent.ACTION_UP) {
+            if (tab == null) return cancelGesture()
+            preview = null
+            // Stay in SLIDING through the click so Material does not start a second travel animation.
+            if (tab.id != selectedItemId) tab.performClick()
+            settleGlass()
+            gesture = Gesture.NATIVE
+            return
+        }
         if (preview !== tab) {
             preview = tab
             if (tab != null) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         }
-        glass.move(dragX, dragY)
+        glass.move(dragX, event.y.coerceIn(strip.top.toFloat(), strip.bottom - 1f))
     }
 
-    private fun cancelNativePress() {
-        val cancel = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_CANCEL, downX, downY, 0)
-        try {
-            super.dispatchTouchEvent(cancel)
-        } finally {
-            cancel.recycle()
-        }
+    private fun settleGlass() {
+        val selected = findViewById<View>(selectedItemId) ?: return glass.reset()
+        selected.getDrawingRect(bounds)
+        offsetDescendantRectToMyCoords(selected, bounds)
+        glass.hide(bounds.exactCenterX())
     }
 
     private fun cancelGesture() {
-        removeCallbacks(beginSlide)
-        if (gesture == Gesture.WAITING) cancelNativePress()
+        tapTarget = null
         if (gesture == Gesture.SLIDING) {
             preview = null
-            glass.hide()
+            settleGlass()
         }
         gesture = Gesture.CANCELLED
     }
@@ -184,11 +167,14 @@ class DashboardNavigationView(context: Context, attrs: AttributeSet?) : BottomNa
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (w != oldw) glass.reset()
+        if (w != oldw || h != oldh) {
+            if (gesture != Gesture.NATIVE) cancelGesture()
+            glass.reset()
+        }
     }
 
     override fun onDetachedFromWindow() {
-        removeCallbacks(beginSlide)
+        tapTarget = null
         gesture = Gesture.NATIVE
         preview = null
         glass.reset()

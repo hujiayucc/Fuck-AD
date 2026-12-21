@@ -1,8 +1,14 @@
 package com.hujiayucc.hook.ui.activity
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
@@ -18,6 +24,8 @@ import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** Only run in the isolated build. Never open a listed application or change its scope. */
 @RunWith(AndroidJUnit4::class)
@@ -39,8 +47,8 @@ class DashboardDeviceTest {
             instrumentation.runOnMainSync { AppCompatDelegate.setDefaultNightMode(mode) }
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 instrumentation.waitForIdleSync()
+                checkSlideOutsideBar(scenario)
                 for ((tab, page) in listOf(
-                    R.id.dashboard_tab_rules to R.id.dashboard_rules,
                     R.id.dashboard_tab_profile to R.id.dashboard_account,
                     R.id.dashboard_tab_home to R.id.dashboard_home,
                     R.id.dashboard_tab_apps to R.id.dashboard_apps
@@ -88,6 +96,67 @@ class DashboardDeviceTest {
             edit.apply()
             instrumentation.runOnMainSync { AppCompatDelegate.setDefaultNightMode(theme) }
         }
+    }
+
+    private fun checkSlideOutsideBar(scenario: ActivityScenario<MainActivity>) {
+        val home = R.id.dashboard_tab_home
+        val rules = R.id.dashboard_tab_rules
+        val downTime = SystemClock.uptimeMillis()
+        fun touch(action: Int, tab: Int, outside: Boolean) {
+            scenario.onActivity { activity ->
+                val item = activity.findViewById<View>(tab)
+                val pos = IntArray(2)
+                item.getLocationInWindow(pos)
+                val x = pos[0] + item.width / 2f
+                val y = if (outside) pos[1] - 2f * item.height else pos[1] + item.height / 2f
+                val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
+                try {
+                    event.source = InputDevice.SOURCE_TOUCHSCREEN
+                    assertTrue(activity.dispatchTouchEvent(event))
+                } finally {
+                    event.recycle()
+                }
+            }
+        }
+
+        val rest = navigationFrame(scenario)
+        touch(MotionEvent.ACTION_DOWN, home, false)
+        scenario.onActivity { assertTrue(it.findViewById<View>(home).isActivated) }
+        touch(MotionEvent.ACTION_MOVE, rules, true)
+        scenario.onActivity {
+            assertTrue(it.findViewById<View>(rules).isActivated)
+            assertTrue(it.findViewById<View>(R.id.dashboard_home).isShown)
+        }
+        assertFalse("Held lens should change the rendered bar", rest.sameAs(navigationFrame(scenario)))
+        touch(MotionEvent.ACTION_UP, rules, true)
+        scenario.onActivity {
+            assertFalse(it.findViewById<View>(rules).isActivated)
+            assertTrue(it.findViewById<View>(R.id.dashboard_rules).isShown)
+            assertFalse(it.findViewById<View>(R.id.dashboard_home).isShown)
+        }
+    }
+
+    private fun navigationFrame(scenario: ActivityScenario<MainActivity>): Bitmap {
+        // Wait for the lift animation and read only the QA window's rendered navigation strip.
+        SystemClock.sleep(250)
+        val copied = CountDownLatch(1)
+        var result = PixelCopy.ERROR_UNKNOWN
+        lateinit var bitmap: Bitmap
+        scenario.onActivity { activity ->
+            val nav = activity.findViewById<View>(R.id.dashboard_navigation)
+            assertTrue(nav.isHardwareAccelerated)
+            val pos = IntArray(2)
+            nav.getLocationInWindow(pos)
+            val rect = Rect(pos[0], pos[1], pos[0] + nav.width, pos[1] + nav.height - nav.paddingBottom)
+            bitmap = Bitmap.createBitmap(rect.width(), rect.height(), Bitmap.Config.ARGB_8888)
+            PixelCopy.request(activity.window, rect, bitmap, {
+                result = it
+                copied.countDown()
+            }, Handler(Looper.getMainLooper()))
+        }
+        assertTrue(copied.await(3, TimeUnit.SECONDS))
+        assertEquals(PixelCopy.SUCCESS, result)
+        return bitmap
     }
 
     private fun assertRow(row: ViewGroup, app: DashboardApp) {

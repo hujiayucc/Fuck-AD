@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.Application;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.InputDevice;
@@ -26,6 +27,8 @@ import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadows.ShadowChoreographer;
 
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -133,7 +136,7 @@ public class DashboardSlideHostTest {
     }
 
     @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    public void glassFollowsTouchWithoutDrawingIntoTheGestureInset() {
+    public void glassFollowsTouchWithoutDrawingIntoTheGestureInset() throws IOException {
         int inset = 32;
         bar.setPadding(bar.getPaddingLeft(), bar.getPaddingTop(), bar.getPaddingRight(), bar.getPaddingBottom() + inset);
         layoutDashboard();
@@ -151,6 +154,18 @@ public class DashboardSlideHostTest {
         int midY = Math.round(centerY());
         assertEquals("The moving lens must not darken the surrounding track",
                 before.getPixel(edge, midY), held.getPixel(edge, midY));
+        // Inside the lens, the clear glass must not take on the opaque theme color.
+        int inside = x - Math.round(tabWidth * 0.4f);
+        int lens = held.getPixel(inside, midY);
+        int track = before.getPixel(inside, midY);
+        assertTrue("The lens should preserve the track color away from icons and rim",
+                Math.abs((Color.red(lens) - Color.green(lens)) - (Color.red(track) - Color.green(track))) < 20);
+        String preview = System.getenv("FKAD_PROFILE_PREVIEW");
+        if (preview != null) {
+            try (FileOutputStream output = new FileOutputStream(preview + "-held-" + android.os.Build.VERSION.SDK_INT + ".png")) {
+                held.compress(Bitmap.CompressFormat.PNG, 100, output);
+            }
+        }
         int stripe = bar.getPaddingTop() + 5;
         Bitmap repeated = drawBar();
         assertTrue("The lens must not pick up its previous rim gradient on redraw",
@@ -212,7 +227,7 @@ public class DashboardSlideHostTest {
         assertTrue(rest.sameAs(drawBar()));
     }
 
-    @Test public void clickAndLongPressSlideEachSelectOneTab() {
+    @Test public void clickAndImmediateSlideEachSelectOneTab() {
         touch(MotionEvent.ACTION_DOWN, R.id.dashboard_tab_apps);
         assertNull("Material ripple would darken both taps and long presses", bar.getItemRippleColor());
         touch(MotionEvent.ACTION_UP, R.id.dashboard_tab_apps);
@@ -221,7 +236,7 @@ public class DashboardSlideHostTest {
         assertEquals(R.id.dashboard_tab_apps, bar.getSelectedItemId());
 
         touch(MotionEvent.ACTION_DOWN, R.id.dashboard_tab_apps);
-        hold();
+        assertTrue(bar.findViewById(R.id.dashboard_tab_apps).isActivated());
         touch(MotionEvent.ACTION_MOVE, R.id.dashboard_tab_profile);
         touch(MotionEvent.ACTION_MOVE, R.id.dashboard_tab_home);
         touch(MotionEvent.ACTION_MOVE, R.id.dashboard_tab_rules);
@@ -234,7 +249,7 @@ public class DashboardSlideHostTest {
         assertEquals(R.id.dashboard_tab_rules, bar.getSelectedItemId());
     }
 
-    @Test public void longPressUsesPhysicalItemPositionsInRightToLeftLayout() {
+    @Test public void slideUsesPhysicalItemPositionsInRightToLeftLayout() {
         bar.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         layoutDashboard();
         assertTrue(centerX(R.id.dashboard_tab_home) > centerX(R.id.dashboard_tab_profile));
@@ -249,13 +264,13 @@ public class DashboardSlideHostTest {
         assertEquals(R.id.dashboard_tab_profile, bar.getSelectedItemId());
     }
 
-    @Test public void longPressKeepsTrackingOutsideTheBarAndCommitsOnlyAfterReturning() {
+    @Test public void slideTracksOutsideTheBarAndCommitsAboveIt() {
         View parent = (View) bar.getParent();
         float y = bar.getTop() + centerY();
         float above = bar.getTop() - bar.getHeight();
         float apps = bar.getLeft() + centerX(R.id.dashboard_tab_apps);
         float rules = bar.getLeft() + centerX(R.id.dashboard_tab_rules);
-        dispatch(parent, MotionEvent.ACTION_DOWN, apps, y);
+        dispatch(parent, MotionEvent.ACTION_DOWN, bar.getLeft() + centerX(R.id.dashboard_tab_home), y);
         hold();
         dispatch(parent, MotionEvent.ACTION_MOVE, rules, above);
         assertTrue(bar.findViewById(R.id.dashboard_tab_rules).isActivated());
@@ -265,40 +280,96 @@ public class DashboardSlideHostTest {
         assertTrue(bar.findViewById(R.id.dashboard_tab_rules).isActivated());
         assertUnchanged();
 
-        dispatch(parent, MotionEvent.ACTION_MOVE, rules, y);
-        dispatch(parent, MotionEvent.ACTION_UP, rules, y);
+        dispatch(parent, MotionEvent.ACTION_UP, rules, above);
         assertFalse(bar.findViewById(R.id.dashboard_tab_rules).isActivated());
         assertEquals(List.of(R.id.dashboard_tab_rules), selected);
         assertEquals(R.id.dashboard_tab_rules, bar.getSelectedItemId());
     }
 
-    @Test public void longPressTracksPhysicalEdgesInRtlAndCanReturnToTheMenu() {
+    @Test public void slideTracksPhysicalEdgesInRtlAndCommitsAtLeftEdge() {
         bar.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         layoutDashboard();
-        touch(MotionEvent.ACTION_DOWN, R.id.dashboard_tab_apps);
-        hold();
+        touch(MotionEvent.ACTION_DOWN, R.id.dashboard_tab_home);
         dispatch(MotionEvent.ACTION_MOVE, -10f, centerY());
         assertTrue(bar.findViewById(R.id.dashboard_tab_profile).isActivated());
         dispatch(MotionEvent.ACTION_MOVE, bar.getWidth() + 10f, centerY());
         assertTrue(bar.findViewById(R.id.dashboard_tab_home).isActivated());
         assertUnchanged();
-        touch(MotionEvent.ACTION_UP, R.id.dashboard_tab_rules);
-        assertEquals(List.of(R.id.dashboard_tab_rules), selected);
+        dispatch(MotionEvent.ACTION_UP, -10f, -bar.getHeight());
+        assertEquals(List.of(R.id.dashboard_tab_profile), selected);
     }
 
-    @Test public void cancelAndOutOfBoundsReleaseDoNotSelect() {
+    @Test public void releaseUsesFinalXEvenBelowTheBarWithoutAMatchingMove() {
         touch(MotionEvent.ACTION_DOWN, R.id.dashboard_tab_home);
-        hold();
-        touch(MotionEvent.ACTION_MOVE, R.id.dashboard_tab_profile);
-        touch(MotionEvent.ACTION_CANCEL, R.id.dashboard_tab_profile);
-        assertUnchanged();
+        touch(MotionEvent.ACTION_MOVE, R.id.dashboard_tab_apps);
+        dispatch(MotionEvent.ACTION_UP, centerX(R.id.dashboard_tab_rules), bar.getHeight() * 2f);
+        assertEquals(List.of(R.id.dashboard_tab_rules), selected);
+        assertFalse(bar.findViewById(R.id.dashboard_tab_apps).isActivated());
 
+        touch(MotionEvent.ACTION_DOWN, R.id.dashboard_tab_rules);
+        dispatch(MotionEvent.ACTION_UP, bar.getWidth() + 10f, -bar.getHeight());
+        assertEquals(List.of(R.id.dashboard_tab_rules, R.id.dashboard_tab_profile), selected);
+    }
+
+    @Test public void onlyTheSelectedTabStartsASlideImmediately() {
+        int[] tabs = { R.id.dashboard_tab_home, R.id.dashboard_tab_apps,
+                R.id.dashboard_tab_rules, R.id.dashboard_tab_profile };
+        for (int active : tabs) {
+            bar.setSelectedItemId(active);
+            selected.clear();
+            for (int start : tabs) {
+                touch(MotionEvent.ACTION_DOWN, start);
+                View item = bar.findViewById(start);
+                assertEquals(start == active, item.isActivated());
+                hold();
+                assertEquals(start == active, item.isActivated());
+                touch(MotionEvent.ACTION_MOVE, active);
+                assertEquals(start == active, bar.findViewById(active).isActivated());
+                touch(MotionEvent.ACTION_UP, active);
+                assertFalse(bar.findViewById(active).isActivated());
+                assertEquals(active, bar.getSelectedItemId());
+                assertTrue(selected.isEmpty());
+            }
+        }
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void holdingAnotherTabLeavesGlassAtRestUntilClick() {
+        Bitmap rest = drawBar();
         touch(MotionEvent.ACTION_DOWN, R.id.dashboard_tab_apps);
         hold();
-        float y = -ViewConfiguration.get(bar.getContext()).getScaledTouchSlop() - bar.getHeight();
-        dispatch(MotionEvent.ACTION_MOVE, centerX(R.id.dashboard_tab_profile), y);
-        assertTrue(bar.findViewById(R.id.dashboard_tab_profile).isActivated());
-        dispatch(MotionEvent.ACTION_UP, centerX(R.id.dashboard_tab_profile), y);
+        assertTrue(rest.sameAs(drawBar()));
+        assertUnchanged();
+        touch(MotionEvent.ACTION_UP, R.id.dashboard_tab_apps);
+        assertEquals(List.of(R.id.dashboard_tab_apps), selected);
+    }
+
+    @Test public void cancelFocusLossAndReturningToCurrentTabDoNotSelect() {
+        touch(MotionEvent.ACTION_DOWN, R.id.dashboard_tab_home);
+        touch(MotionEvent.ACTION_MOVE, R.id.dashboard_tab_profile);
+        touch(MotionEvent.ACTION_CANCEL, R.id.dashboard_tab_profile);
+        assertFalse(bar.findViewById(R.id.dashboard_tab_profile).isActivated());
+        assertUnchanged();
+
+        touch(MotionEvent.ACTION_DOWN, R.id.dashboard_tab_home);
+        touch(MotionEvent.ACTION_MOVE, R.id.dashboard_tab_profile);
+        bar.onWindowFocusChanged(false);
+        touch(MotionEvent.ACTION_UP, R.id.dashboard_tab_profile);
+        assertFalse(bar.findViewById(R.id.dashboard_tab_profile).isActivated());
+        assertUnchanged();
+        bar.onWindowFocusChanged(true);
+
+        touch(MotionEvent.ACTION_DOWN, R.id.dashboard_tab_home);
+        touch(MotionEvent.ACTION_MOVE, R.id.dashboard_tab_profile);
+        dispatch(MotionEvent.ACTION_UP, centerX(R.id.dashboard_tab_home), -bar.getHeight());
+        assertUnchanged();
+    }
+
+    @Test public void rejectedSlideSettlesBackToSelectedTab() {
+        bar.setOnItemSelectedListener(item -> false);
+        touch(MotionEvent.ACTION_DOWN, R.id.dashboard_tab_home);
+        touch(MotionEvent.ACTION_MOVE, R.id.dashboard_tab_profile);
+        dispatch(MotionEvent.ACTION_UP, centerX(R.id.dashboard_tab_profile), -bar.getHeight());
         assertFalse(bar.findViewById(R.id.dashboard_tab_profile).isActivated());
         assertUnchanged();
     }
@@ -315,7 +386,7 @@ public class DashboardSlideHostTest {
         assertUnchanged();
     }
 
-    @Test public void dragBeforeTimeoutAndTouchesInSystemPaddingDoNotSelect() {
+    @Test public void dragFromAnotherTabAndTouchesInSystemPaddingDoNotSelect() {
         touch(MotionEvent.ACTION_DOWN, R.id.dashboard_tab_apps);
         touch(MotionEvent.ACTION_MOVE, R.id.dashboard_tab_profile);
         hold();
@@ -326,7 +397,7 @@ public class DashboardSlideHostTest {
         bar.setPadding(bar.getPaddingLeft(), bar.getPaddingTop(), bar.getPaddingRight(), inset);
         layoutDashboard();
         float y = bar.getHeight() - inset / 2f;
-        dispatch(MotionEvent.ACTION_DOWN, centerX(R.id.dashboard_tab_apps), y);
+        dispatch(MotionEvent.ACTION_DOWN, centerX(R.id.dashboard_tab_home), y);
         hold();
         dispatch(MotionEvent.ACTION_MOVE, centerX(R.id.dashboard_tab_profile), y);
         dispatch(MotionEvent.ACTION_UP, centerX(R.id.dashboard_tab_profile), y);

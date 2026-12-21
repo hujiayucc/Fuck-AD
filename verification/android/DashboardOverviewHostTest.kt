@@ -6,6 +6,8 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.drawable.BitmapDrawable
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
@@ -116,6 +118,39 @@ class DashboardOverviewHostTest {
     }
 
     private fun View.labels() = allViews.filterIsInstance<TextView>().map { it.text.toString() }.toList()
+
+    @Test fun releasingAboveNavigationSwitchesTheVisiblePageAndTitle() {
+        val root = host.findViewById<ViewGroup>(android.R.id.content)
+        val nav = host.findViewById<DashboardNavigationView>(R.id.dashboard_navigation)
+        val home = host.findViewById<View>(R.id.dashboard_home)
+        val rules = host.findViewById<View>(R.id.dashboard_rules)
+        val downTime = SystemClock.uptimeMillis()
+        fun touch(action: Int, id: Int, outside: Boolean) {
+            val tab = nav.findViewById<View>(id)
+            val bounds = android.graphics.Rect()
+            tab.getDrawingRect(bounds)
+            root.offsetDescendantRectToMyCoords(tab, bounds)
+            val y = if (outside) root.height / 2f else bounds.exactCenterY()
+            val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, bounds.exactCenterX(), y, 0)
+            try {
+                assertTrue(root.dispatchTouchEvent(event))
+            } finally {
+                event.recycle()
+            }
+        }
+        touch(MotionEvent.ACTION_DOWN, R.id.dashboard_tab_home, false)
+        touch(MotionEvent.ACTION_MOVE, R.id.dashboard_tab_apps, true)
+        touch(MotionEvent.ACTION_MOVE, R.id.dashboard_tab_rules, true)
+        assertTrue(nav.findViewById<View>(R.id.dashboard_tab_rules).isActivated)
+        assertEquals(R.id.dashboard_tab_home, nav.selectedItemId)
+        assertTrue(home.isShown)
+        assertFalse(rules.isShown)
+        touch(MotionEvent.ACTION_UP, R.id.dashboard_tab_rules, true)
+        assertEquals(R.id.dashboard_tab_rules, nav.selectedItemId)
+        assertTrue(rules.isShown)
+        assertFalse(home.isShown)
+        assertEquals(host.getString(R.string.dashboard_rules), host.supportActionBar?.title.toString())
+    }
 
     @Test fun previewsAndEntryPoints() = verify("light")
 
