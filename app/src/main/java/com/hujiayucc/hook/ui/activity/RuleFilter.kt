@@ -28,6 +28,8 @@ internal enum class RuleFilter {
             match.desc.any(::matches) || match.resourceId.any(::matches) || match.className.any(::matches) ||
             match.excludeText.any(::matches) || match.excludeDesc.any(::matches) ||
             match.excludeResourceId.any(::matches) || match.gkdSelectors.any(::matches) ||
-            match.excludeGkdSelectors.any(::matches)
+            match.excludeGkdSelectors.any(::matches) || match.requiredGkdSelectors.any(::matches) ||
+            match.anyGkdSelectors.any(::matches) || match.allowedPackages.orEmpty().any(::matches) ||
+            match.excludedPackages.any(::matches)
     }
 }
