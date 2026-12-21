@@ -7,6 +7,9 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
+import android.widget.LinearLayout
+import android.widget.TextView
+import com.google.android.material.R.attr
 import androidx.core.view.isVisible
 import com.hujiayucc.hook.R
 import com.hujiayucc.hook.data.AppList
@@ -117,10 +120,37 @@ internal class DashboardApps(
         showEmpty(display.isEmpty())
     }
 
+    private class Row(val binding: AppRuleBinding) {
+        private val context = binding.root.context
+        val statusBadge = context.caption("").apply { id = R.id.dashboard_app_status }
+
+        init {
+            binding.root.tag = this
+            binding.appIcon.layoutParams.apply {
+                width = context.dp(48)
+                height = context.dp(48)
+            }
+            binding.appName.textSize = 16f
+            binding.appName.setTextColor(statusBadge.color(attr.colorOnSurface))
+            binding.infoButton.removeAllViews()
+            binding.infoButton.addView(android.widget.ImageView(context).apply {
+                setImageResource(R.drawable.dashboard_ic_info)
+                imageTintList = android.content.res.ColorStateList.valueOf(statusBadge.color(attr.colorOnSurfaceVariant))
+            }, android.widget.FrameLayout.LayoutParams(context.dp(24), context.dp(24), android.view.Gravity.CENTER))
+            binding.appPackage.setTextColor(statusBadge.color(attr.colorOnSurfaceVariant))
+            binding.action.setTextColor(statusBadge.color(attr.colorOnSurfaceVariant))
+            val info = binding.appInfoContainer
+            info.addView(statusBadge, info.indexOfChild(binding.action), LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = context.dp(6) })
+        }
+    }
+
     override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-        val binding = convertView?.tag as? AppRuleBinding ?: AppRuleBinding.inflate(
+        val row = convertView?.tag as? Row ?: Row(AppRuleBinding.inflate(
             LayoutInflater.from(parent.context), parent, false
-        ).also { it.root.tag = it }
+        ))
+        val binding = row.binding
         val app = getItem(position)
         val context = parent.context
         if (app.icon != null) binding.appIcon.setImageDrawable(app.icon)
@@ -133,6 +163,11 @@ internal class DashboardApps(
             !app.verified -> R.string.dashboard_unverified
             else -> R.string.dashboard_adapted
         }
+        row.statusBadge.badge(context.getString(status), when (status) {
+            R.string.dashboard_adapted -> context.getColor(R.color.dashboard_success)
+            R.string.dashboard_unverified -> context.getColor(R.color.dashboard_warning)
+            else -> row.statusBadge.color(attr.colorOnSurfaceVariant)
+        })
         val versions = app.rule?.versions
         val expected = when {
             versions == null -> "—"
@@ -140,8 +175,6 @@ internal class DashboardApps(
             else -> versions.joinToString()
         }
         binding.action.text = buildString {
-            append(context.getString(status))
-            append('\n')
             if (app.installed) {
                 append(context.getString(R.string.dashboard_app_version, app.installedVersion ?: "—", expected))
             } else {
@@ -149,7 +182,7 @@ internal class DashboardApps(
             }
             if (!app.rule?.action.isNullOrBlank()) {
                 append('\n')
-                append(app.rule?.action)
+                append(app.rule.action)
             }
         }
         binding.infoButton.isVisible = true

@@ -12,12 +12,13 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.annotation.StringRes
 import com.google.android.material.button.MaterialButton
-import com.google.android.material.card.MaterialCardView
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import com.google.android.material.R.attr
+import java.time.LocalDate
+import java.time.format.TextStyle
 import com.google.android.material.color.MaterialColors
 import com.hujiayucc.hook.R
 import org.json.JSONArray
@@ -52,26 +53,6 @@ internal fun LinearLayout.action(label: CharSequence, selected: (() -> Unit)): M
         setOnClickListener { selected() }
         addView(this, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     }
-
-internal fun LinearLayout.card(@StringRes title: Int, render: LinearLayout.() -> Unit) {
-    val spacing = context.dp(16)
-    val box = MaterialCardView(context).apply {
-        radius = context.dp(20).toFloat()
-        cardElevation = 0f
-        setCardBackgroundColor(ColorStateList.valueOf(MaterialColors.getColor(
-            context, com.google.android.material.R.attr.colorSurfaceContainer, 0xFFECECF1.toInt()
-        )))
-    }
-    val content = context.dashboardColumn().apply {
-        setPadding(spacing, context.dp(12), spacing, context.dp(12))
-        text(context.getString(title), prominent = true)
-        render()
-    }
-    box.addView(content, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-    addView(box, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-        setMargins(spacing, context.dp(8), spacing, context.dp(4))
-    })
-}
 
 internal fun LinearLayout.panel(block: LinearLayout.() -> Unit) = dashboardGroup {
     setPadding(context.dp(16), context.dp(12), context.dp(16), context.dp(12))
@@ -169,13 +150,33 @@ internal fun Context.dashboardScroll(content: View) = ScrollView(this).apply {
 internal class DashboardWeekChart(context: Context, @StringRes label: Int, data: JSONArray?) : View(context) {
     private val values = List(7) { index -> data?.optLong(index)?.coerceAtLeast(0L) ?: 0L }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = MaterialColors.getColor(context, androidx.appcompat.R.attr.colorPrimary, 0xFF384982.toInt())
+        color = context.getColor(R.color.theme)
     }
     private val tracks = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = MaterialColors.getColor(context, com.google.android.material.R.attr.colorOutlineVariant, 0xFFC1C6D0.toInt())
+        color = MaterialColors.layer(color(attr.colorSurfaceContainer), fill.color, 0.10f)
     }
+    private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = resources.displayMetrics.density
+        color = color(attr.colorOutline)
+    }
+    private val dates = List(7) {
+        LocalDate.now().minusDays(6L - it).dayOfWeek.getDisplayName(TextStyle.NARROW, resources.configuration.locales[0])
+    }
+    private val datePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = color(attr.colorOnSurfaceVariant)
+        textAlign = Paint.Align.CENTER
+        textSize = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 12f, resources.displayMetrics)
+    }
+    private val labelHeight = datePaint.fontSpacing.roundToInt() + context.dp(6)
+    private val labelInset = datePaint.descent()
+    private val padding = context.dp(3).toFloat()
+    private val radius = context.dp(4).toFloat()
+    private val maximum = values.maxOrNull()?.coerceAtLeast(1L) ?: 1L
+    private val barHeight = context.dp(52)
 
     init {
+        minimumHeight = barHeight + labelHeight
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
         contentDescription = context.getString(
             R.string.dashboard_week_accessibility, context.getString(label), values.joinToString()
@@ -183,25 +184,27 @@ internal class DashboardWeekChart(context: Context, @StringRes label: Int, data:
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        setMeasuredDimension(resolveSize(context.dp(260), widthMeasureSpec), resolveSize(context.dp(52), heightMeasureSpec))
+        setMeasuredDimension(resolveSize(context.dp(260), widthMeasureSpec), resolveSize(minimumHeight, heightMeasureSpec))
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val column = width / 7f
-        val maximum = values.maxOrNull()?.coerceAtLeast(1L) ?: 1L
-        val bottom = height.toFloat() - context.dp(2)
+        val bottom = height.toFloat() - labelHeight
         values.forEachIndexed { index, count ->
+            canvas.drawText(dates[index], column * (index + 0.5f), height - labelInset, datePaint)
             val left = column * index + column / 5f
             val right = column * (index + 1) - column / 5f
-            drawBar(canvas, left, right, context.dp(2).toFloat(), bottom, tracks)
-            val top = bottom * (1f - count.toFloat() / maximum.toFloat())
-            if (count > 0) drawBar(canvas, left, right, top, bottom, fill)
+            drawBar(canvas, left, right, padding, bottom, tracks)
+            val top = (bottom - (bottom - padding) * count.toFloat() / maximum).coerceAtMost(bottom - padding)
+            if (count > 0) {
+                drawBar(canvas, left, right, top, bottom, fill)
+                drawBar(canvas, left, right, top, bottom, edge)
+            }
         }
     }
 
     private fun drawBar(canvas: Canvas, left: Float, right: Float, top: Float, bottom: Float, paint: Paint) {
-        val radius = context.dp(4).toFloat()
         canvas.drawRoundRect(left, top, right, bottom, radius, radius, paint)
     }
 }

@@ -157,8 +157,9 @@ public class DashboardRowsHostTest {
 
             adapter.update(List.of(missing));
             assertSame(row, adapter.getView(0, row, list));
-            assertEquals(context.getString(R.string.dashboard_missing) + "\n"
-                    + context.getString(R.string.dashboard_tested_version, "10.0.0-long") + "\n"
+            TextView status = row.findViewById(R.id.dashboard_app_status);
+            assertEquals(context.getString(R.string.dashboard_missing), status.getText().toString());
+            assertEquals(context.getString(R.string.dashboard_tested_version, "10.0.0-long") + "\n"
                     + LONG_LABEL, action.getText().toString());
 
             adapter.update(List.of(installed));

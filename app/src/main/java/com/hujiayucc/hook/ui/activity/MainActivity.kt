@@ -33,8 +33,9 @@ import androidx.core.view.updatePadding
 import androidx.core.widget.doAfterTextChanged
 import android.widget.Toast
 import androidx.appcompat.content.res.AppCompatResources
+import androidx.appcompat.app.AlertDialog
+import androidx.lifecycle.ViewModelProvider
 import androidx.core.content.ContextCompat
-import androidx.core.content.edit
 import androidx.core.net.toUri
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.hujiayucc.hook.BuildConfig
@@ -43,7 +44,6 @@ import com.hujiayucc.hook.author.R as AuthorR
 import com.hujiayucc.hook.author.access.AccountController
 import com.hujiayucc.hook.author.access.AccountHost
 import com.hujiayucc.hook.autoskip.FeatureHub
-import com.hujiayucc.hook.data.Data.prefsBridge
 import com.hujiayucc.hook.databinding.ActivityMainBinding
 import com.hujiayucc.hook.ui.dashboard.DashboardApi
 import com.hujiayucc.hook.ui.dashboard.DashboardApp
@@ -52,14 +52,15 @@ import com.hujiayucc.hook.ui.dashboard.DashboardHttpException
 import com.hujiayucc.hook.ui.dashboard.DashboardOnline
 import com.hujiayucc.hook.ui.dashboard.DashboardPanels
 import com.hujiayucc.hook.ui.dashboard.DashboardRelease
-import com.hujiayucc.hook.ui.dashboard.DashboardSettings
+import com.hujiayucc.hook.ui.dashboard.RankingApps
+import com.hujiayucc.hook.ui.dashboard.DashboardUpdateChecker
 import com.hujiayucc.hook.ui.dashboard.DashboardUpdates
 import com.hujiayucc.hook.ui.dashboard.UpdateProblem
-import com.hujiayucc.hook.ui.dashboard.action
+import com.hujiayucc.hook.ui.dashboard.ProfileRow
+import com.hujiayucc.hook.ui.dashboard.dashboardScroll
 import com.hujiayucc.hook.ui.dashboard.dashboardColumn
 import com.hujiayucc.hook.ui.dashboard.dp
-import com.hujiayucc.hook.ui.dashboard.text
-import com.hujiayucc.hook.utils.LanguageUtils
+
 import com.hujiayucc.hook.utils.PrivilegedPermissionGrantor
 import com.hujiayucc.hook.utils.PrivilegedPermissionGrantor.GrantResult
 import io.github.libxposed.service.XposedService
@@ -71,7 +72,7 @@ import rikka.shizuku.Shizuku
 import java.io.File
 import org.json.JSONObject
 import java.text.DateFormat
-import java.util.*
+import java.util.Date
 
 class MainActivity : BaseActivity<ActivityMainBinding>(), AccountHost {
     private lateinit var binding: ActivityMainBinding
@@ -95,6 +96,9 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AccountHost {
     private lateinit var online: DashboardOnline
     private lateinit var api: DashboardApi
     private lateinit var updates: DashboardUpdates
+    private lateinit var updateChecker: DashboardUpdateChecker
+    private val expireUpdateHint = Runnable { updateChecker.checkIfNeeded() }
+    private var releaseDialog: AlertDialog? = null
     private var appsLoaded = false
     private var packagesChanged = false
     private var currentTab = R.id.dashboard_tab_home
@@ -108,6 +112,7 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AccountHost {
 
     private var snapshot: JSONObject? = null
     private var summaryPending = false
+    private var rankingLoader = RankingApps()
     private var registeredPackagesReceiver = false
     private var verifiedApk: File? = null
     private var downloadPending = false
@@ -140,6 +145,8 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AccountHost {
             when (intent?.action) {
                 Intent.ACTION_PACKAGE_ADDED, Intent.ACTION_PACKAGE_REMOVED, Intent.ACTION_PACKAGE_REPLACED -> {
                     packagesChanged = true
+                    rankingLoader = RankingApps()
+                    if (currentTab == R.id.dashboard_tab_home) readSummary()
                     if (currentTab == R.id.dashboard_tab_apps) loadAppList(force = true)
                 }
             }
@@ -177,6 +184,17 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AccountHost {
             file.parentFile == File(cacheDir, "verified_updates")
         }
         panels = DashboardPanels(this, online)
+        updateChecker = ViewModelProvider(this)[DashboardUpdateChecker::class.java]
+        updateChecker.state.observe(this) { state ->
+            if (isFinishing || isDestroyed) return@observe
+            mainHandler.removeCallbacks(expireUpdateHint)
+            if (state.available != null) {
+                // A visible screen can stay open past the offline hint's lifetime.
+                mainHandler.postDelayed(expireUpdateHint, state.expiresAt - System.currentTimeMillis())
+            }
+            panels.showUpdate(state.available)
+            updateChecker.takeFeedback()?.fold(::showUpdateResult, ::showDashboardError)
+        }
         appListAdapter = DashboardApps(::launchPackage, ::showAppDetails) { empty ->
             binding.dashboardAppEmpty.setText(R.string.dashboard_empty)
             binding.dashboardAppEmpty.isVisible = empty
@@ -200,6 +218,9 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AccountHost {
 
     override fun onStart() {
         super.onStart()
+        updateChecker.checkIfNeeded()
+        // Packages may have changed while the activity was stopped.
+        rankingLoader = RankingApps()
         registeredPackagesReceiver = runCatching {
             ContextCompat.registerReceiver(this, packageReceiver, IntentFilter().apply {
                 addAction(Intent.ACTION_PACKAGE_ADDED)
@@ -266,36 +287,16 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AccountHost {
             mainDate.text = getString(R.string.build_time, DateFormat.getDateTimeInstance().format(Date(BuildConfig.BUILD_TIME)))
             mainActiveStatus.setOnClickListener { dashboardCheckUpdate() }
             appList.adapter = appListAdapter
-            dashboardAppSearch.doAfterTextChanged(appListAdapter::search)
+            searchBox.dashboardAppSearch.doAfterTextChanged(appListAdapter::search)
             dashboardNavigation.setOnItemSelectedListener { item ->
                 showTab(item.itemId)
                 // The selection pill is painted by the bar itself, outside Material's item views.
                 dashboardNavigation.invalidate()
                 true
             }
-            val filterButton = com.google.android.material.button.MaterialButton(
-                this@MainActivity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle
-            ).apply {
-                setText(R.string.dashboard_filter)
-                setOnClickListener { showAppFilters() }
-            }
-            val sdkButton = com.google.android.material.button.MaterialButton(
-                this@MainActivity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle
-            ).apply {
-                setText(R.string.sdks)
-                setOnClickListener { openSdk() }
-            }
-            val refreshButton = com.google.android.material.button.MaterialButton(
-                this@MainActivity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle
-            ).apply {
-                setText(R.string.dashboard_refresh)
-                setOnClickListener { loadAppList(force = true) }
-            }
-            listOf(filterButton, sdkButton, refreshButton).forEach { button ->
-                dashboardAppActions.addView(button, android.widget.LinearLayout.LayoutParams(
-                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = dp(8) })
-            }
+            bindAppFilter()
+            dashboardFilterButton.setOnClickListener { showAppFilters() }
+            dashboardRefreshButton.setOnClickListener { loadAppList(force = true) }
         }
         panels.renderHome(binding.dashboardHomeContent, null)
         panels.renderRules(binding.dashboardRulesContent, null)
@@ -384,9 +385,15 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AccountHost {
         ) refreshAccount(force = true)
     }
 
+    private fun appLoading(loading: Boolean) {
+        appListLoading = loading
+        binding.dashboardRefreshButton.isVisible = !loading
+        binding.dashboardRefreshProgress.isVisible = loading
+    }
+
     private fun loadAppList(force: Boolean = false) {
         if (appListLoading || (!force && appsLoaded && !packagesChanged)) return
-        appListLoading = true
+        appLoading(true)
         packagesChanged = false
         if (!appsLoaded) {
             binding.dashboardAppEmpty.isVisible = true
@@ -394,13 +401,13 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AccountHost {
         }
         disposables.add(Observable.fromCallable { DashboardApp.load(applicationContext) }
             .subscribeOn(Schedulers.io()).observeOn(AndroidSchedulers.mainThread()).subscribe({ list ->
-                appListLoading = false
+                appLoading(false)
                 appsLoaded = true
                 appListAdapter.update(list)
                 appListAdapter.refreshScope()
                 if (packagesChanged && currentTab == R.id.dashboard_tab_apps) loadAppList(force = true)
             }, { error ->
-                appListLoading = false
+                appLoading(false)
                 binding.dashboardAppEmpty.setText(R.string.dashboard_failure)
                 showDataLoadError(error)
             }))
@@ -431,6 +438,7 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AccountHost {
     }
 
     override fun onStop() {
+        mainHandler.removeCallbacks(expireUpdateHint)
         mainHandler.removeCallbacks(refreshDashboard)
         if (registeredPackagesReceiver) {
             unregisterReceiver(packageReceiver)
@@ -444,6 +452,8 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AccountHost {
         runCatching { Shizuku.removeBinderReceivedListener(shizukuBinderReceivedListener) }
         runCatching { Shizuku.removeBinderDeadListener(shizukuBinderDeadListener) }
         mainHandler.removeCallbacksAndMessages(null)
+        panels.dismissProfilePanel()
+        releaseDialog?.dismiss()
         appListAdapter.close()
         if (!isChangingConfigurations) verifiedApk?.let(::deleteCachedApk)
         account.close()
@@ -480,125 +490,22 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AccountHost {
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
     }
 
-    private fun updateLanguageSelection(menu: Menu, languageTag: String) {
-        val menuItemId = when (languageTag) {
-            "system" -> R.id.menu_language_system
-            Locale.ENGLISH.toLanguageTag() -> R.id.menu_language_en
-            Locale.SIMPLIFIED_CHINESE.toLanguageTag() -> R.id.menu_language_zh_cn
-            Locale.TRADITIONAL_CHINESE.toLanguageTag() -> R.id.menu_language_zh_tr
-            else -> R.id.menu_language_system
-        }
-        menu.findItem(menuItemId)?.isChecked = true
-    }
-
-    override fun onPrepareOptionsMenu(menu: Menu): Boolean {
-        prefsBridge.getString(LANGUAGE_PREF_KEY, "system")?.let { updateLanguageSelection(menu, it) }
-        menu.findItem(R.id.menu_hide_from_recents)?.isChecked =
-            RecentTaskController.isHideFromRecentsEnabled(this)
-        menu.findItem(R.id.menu_click_info)?.isChecked = prefsBridge.getBoolean("clickInfo", false)
-        menu.findItem(R.id.menu_stack_track)?.isChecked = prefsBridge.getBoolean("stackTrack", false)
-        menu.findItem(R.id.menu_error_log)?.isChecked = prefsBridge.getBoolean("errorLog", false)
-        return super.onPrepareOptionsMenu(menu)
-    }
-
-    override fun onCreateOptionsMenu(menu: Menu?): Boolean {
+    override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menuInflater.inflate(R.menu.menu_main, menu)
         return true
     }
 
-    private fun saveLanguage(locale: Locale? = null) {
-        val languageTag = locale?.toLanguageTag() ?: "system"
-        prefsBridge.edit(commit = true) { putString(LANGUAGE_PREF_KEY, languageTag) }
-    }
-
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
-        return when (item.itemId) {
+        when (item.itemId) {
             R.id.menu_minimize -> {
                 RecentTaskController.applyConfiguredState(this)
                 moveTaskToBack(true)
-                true
             }
-
-            R.id.menu_hide_from_recents -> {
-                val enabled = !item.isChecked
-                RecentTaskController.setHideFromRecentsEnabled(this, enabled)
-                item.isChecked = enabled
-                true
-            }
-
-            R.id.menu_logout -> {
-                dashboardSignOut()
-                true
-            }
-
-            R.id.menu_join_qq_group -> {
-                val url = "https://qm.qq.com/q/ACNWVPbfq0"
-                val intent = Intent(Intent.ACTION_VIEW).apply {
-                    data = url.toUri()
-                }
-                startActivity(intent)
-                true
-            }
-
-
-            R.id.menu_click_info -> {
-                prefsBridge.edit { putBoolean("clickInfo", !item.isChecked) }
-                item.isChecked = !item.isChecked
-                true
-            }
-
-            R.id.menu_stack_track -> {
-                prefsBridge.edit { putBoolean("stackTrack", !item.isChecked) }
-                item.isChecked = !item.isChecked
-                true
-            }
-
-            R.id.menu_language_system -> {
-                item.isChecked = true
-                saveLanguage()
-                LanguageUtils.resetToSystemLanguage(this)
-                true
-            }
-
-            R.id.menu_language_en -> {
-                item.isChecked = true
-                saveLanguage(Locale.ENGLISH)
-                LanguageUtils.setAppLanguage(this, Locale.ENGLISH)
-                true
-            }
-
-            R.id.menu_language_zh_cn -> {
-                item.isChecked = true
-                saveLanguage(Locale.SIMPLIFIED_CHINESE)
-                LanguageUtils.setAppLanguage(this, Locale.SIMPLIFIED_CHINESE)
-                true
-            }
-
-            R.id.menu_language_zh_tr -> {
-                item.isChecked = true
-                saveLanguage(Locale.TRADITIONAL_CHINESE)
-                LanguageUtils.setAppLanguage(this, Locale.TRADITIONAL_CHINESE)
-                true
-            }
-
-            R.id.menu_sdk -> {
-                openSdk()
-                true
-            }
-
-            R.id.menu_auto_skip_rules -> {
-                dashboardOpenRules()
-                true
-            }
-
-            R.id.menu_error_log -> {
-                prefsBridge.edit { putBoolean("errorLog", !item.isChecked) }
-                item.isChecked = !item.isChecked
-                true
-            }
-
-            else -> super.onOptionsItemSelected(item)
+            R.id.menu_join_qq_group -> startActivity(Intent(Intent.ACTION_VIEW, "https://qm.qq.com/q/ACNWVPbfq0".toUri()))
+            R.id.menu_sdk -> openSdk()
+            else -> return super.onOptionsItemSelected(item)
         }
+        return true
     }
 
     override fun onServiceStateChanged(service: XposedService?) {
@@ -663,14 +570,25 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AccountHost {
             supportActionBar?.setTitle(R.string.app_name)
         }
         if (item != R.id.dashboard_tab_apps) {
-            binding.dashboardAppSearch.clearFocus()
+            binding.searchBox.dashboardAppSearch.clearFocus()
             getSystemService(android.view.inputmethod.InputMethodManager::class.java)
-                ?.hideSoftInputFromWindow(binding.dashboardAppSearch.windowToken, 0)
+                ?.hideSoftInputFromWindow(binding.searchBox.dashboardAppSearch.windowToken, 0)
         }
         when (item) {
             R.id.dashboard_tab_apps -> loadAppList()
             R.id.dashboard_tab_home, R.id.dashboard_tab_rules -> readSummary()
-            R.id.dashboard_tab_profile -> refreshAccount(force = true)
+            R.id.dashboard_tab_profile -> {
+                refreshAccount(force = true)
+                updateChecker.checkIfNeeded()
+            }
+        }
+    }
+
+    private fun bindAppFilter() {
+        val label = getString(appListAdapter.filter.label)
+        binding.dashboardFilterButton.apply {
+            text = label
+            contentDescription = getString(R.string.dashboard_filter) + ", " + label
         }
     }
 
@@ -679,6 +597,7 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AccountHost {
         MaterialAlertDialogBuilder(this).setTitle(R.string.dashboard_filter)
             .setSingleChoiceItems(filters.map { getString(it.label) }.toTypedArray(), filters.indexOf(appListAdapter.filter)) { dialog, index ->
                 appListAdapter.filter(filters[index])
+                bindAppFilter()
                 dialog.dismiss()
             }.setNegativeButton(R.string.cancel, null).show()
     }
@@ -691,23 +610,35 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AccountHost {
 
     private fun showAppDetails(app: DashboardApp) {
         val dialogContent = dashboardColumn().apply {
-            setPadding(dp(20), 0, dp(20), dp(12))
-            text(app.packageName)
-            if (app.installed) text(app.installedVersion ?: app.versionCode.toString())
-            if (app.installed && packageManager.getLaunchIntentForPackage(app.packageName) != null) {
-                action(R.string.dashboard_open_app) { launchPackage(app) }
+            val version = if (app.installed) " · " + (app.installedVersion ?: app.versionCode) else ""
+            addView(ProfileRow(context, R.string.dashboard_app_details, detail = app.packageName + version,
+                header = true).apply {
+                appHeader(app.label, app.icon)
+            })
+            fun entry(title: Int, icon: Int, action: () -> Unit) {
+                addView(ProfileRow(context, title, icon, onClick = action))
             }
-            action(R.string.dashboard_app_config) { FeatureHub.openApp(this@MainActivity, app.packageName) }
-            if (app.installed) action(R.string.dashboard_submit) { online.submit(app) }
-            action(R.string.dashboard_feedback) { online.feedback(app.packageName, null) }
+            if (app.installed && packageManager.getLaunchIntentForPackage(app.packageName) != null) {
+                entry(R.string.dashboard_open_app, R.drawable.dashboard_ic_open) { launchPackage(app) }
+            }
+            entry(R.string.dashboard_app_config, R.drawable.dashboard_ic_settings) {
+                FeatureHub.openApp(this@MainActivity, app.packageName)
+            }
+            if (app.installed) entry(R.string.dashboard_submit, R.drawable.dashboard_ic_requests) { online.submit(app) }
+            entry(R.string.dashboard_feedback, R.drawable.dashboard_ic_feedback) { online.feedback(app.packageName, null) }
         }
-        MaterialAlertDialogBuilder(this).setTitle(app.label).setView(dialogContent)
+        MaterialAlertDialogBuilder(this).setView(dashboardScroll(dialogContent))
             .setPositiveButton(R.string.close, null).show()
     }
 
     internal fun dashboardAppPermission() = checkPermissions()
 
     internal fun dashboardFrameworkConnected() = service != null
+
+    internal fun dashboardOpenKeepAlive() {
+        preparePreviousPagePreview(AutoSkipRulesActivity::class.java)
+        startActivity(Intent(this, AutoSkipRulesActivity::class.java).putExtra("advanced", true))
+    }
 
     internal fun dashboardOpenRules() {
         preparePreviousPagePreview(AutoSkipRulesActivity::class.java)
@@ -783,10 +714,18 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AccountHost {
     private fun readSummary() {
         if (summaryPending) return
         summaryPending = true
-        disposables.add(Observable.fromCallable { FeatureHub.summary(applicationContext) }
-            .subscribeOn(Schedulers.io()).observeOn(AndroidSchedulers.mainThread()).subscribe({ data ->
+        val loader = rankingLoader
+        disposables.add(Observable.fromCallable {
+            val data = FeatureHub.summary(applicationContext)
+            data to loader.load(applicationContext, data)
+        }.subscribeOn(Schedulers.io()).observeOn(AndroidSchedulers.mainThread()).subscribe({ (data, apps) ->
                 summaryPending = false
-                if (snapshot?.toString() != data.toString()) {
+                if (loader !== rankingLoader) {
+                    readSummary()
+                    return@subscribe
+                }
+                if (panels.rankingApps !== apps || snapshot?.toString() != data.toString()) {
+                    panels.rankingApps = apps
                     val newlyEnabled = data.optBoolean("enabled") && snapshot?.optBoolean("enabled") != true
                     snapshot = data
                     if (newlyEnabled && hasWindowFocus() && !canPostAutoSkipNotification()) {
@@ -803,38 +742,43 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AccountHost {
             .subscribeOn(Schedulers.io()).subscribe({}, {}))
     }
 
+    internal fun dashboardChannelChanged() {
+        updateChecker.onChannelChanged()
+    }
+
     internal fun dashboardCheckUpdate() {
-        if (downloadPending) return
-        val channel = DashboardSettings.channel(this)
-        dashboardOperation(work = { UpdateCheck(updates.latest(channel)) }) { result ->
-            val release = result.release
-            if (release == null) {
-                dashboardToast(AuthorR.string.already_latest_version)
-            } else {
-                MaterialAlertDialogBuilder(this)
-                    .setTitle(getString(R.string.dashboard_find_update, release.versionName, release.versionCode))
-                    .setMessage(release.notes)
-                    .setNegativeButton(R.string.cancel, null)
-                    .setPositiveButton(R.string.dashboard_download_verify) { _, _ ->
-                        if (downloadPending) return@setPositiveButton
-                        downloadPending = true
-                        disposables.add(Observable.fromCallable { updates.download(release) }
-                            .subscribeOn(Schedulers.io()).observeOn(AndroidSchedulers.mainThread()).subscribe({ file ->
-                            downloadPending = false
-                            verifiedApk?.let(::deleteCachedApk)
-                            verifiedApk = file
-                            runCatching { saveUpdate.launch("Fuck-AD-${release.versionCode}.apk") }.onFailure {
-                                verifiedApk = null
-                                deleteCachedApk(file)
-                                dashboardToast(R.string.dashboard_failure)
-                            }
-                        }, { error ->
-                            downloadPending = false
-                            showDashboardError(error)
-                        }))
-                    }.show()
-            }
+        if (!downloadPending && releaseDialog == null) updateChecker.checkNow()
+    }
+
+    private fun showUpdateResult(release: DashboardRelease?) {
+        if (release == null) {
+            dashboardToast(AuthorR.string.already_latest_version)
+            return
         }
+        releaseDialog = MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.dashboard_find_update, release.versionName, release.versionCode))
+            .setMessage(release.notes)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.dashboard_download_verify) { _, _ ->
+                if (downloadPending) return@setPositiveButton
+                downloadPending = true
+                disposables.add(Observable.fromCallable { updates.download(release) }
+                    .subscribeOn(Schedulers.io()).observeOn(AndroidSchedulers.mainThread()).subscribe({ file ->
+                    downloadPending = false
+                    verifiedApk?.let(::deleteCachedApk)
+                    verifiedApk = file
+                    runCatching { saveUpdate.launch("Fuck-AD-${release.versionCode}.apk") }.onFailure {
+                        verifiedApk = null
+                        deleteCachedApk(file)
+                        dashboardToast(R.string.dashboard_failure)
+                    }
+                }, { error ->
+                    downloadPending = false
+                    showDashboardError(error)
+                }))
+            }
+            .setOnDismissListener { releaseDialog = null }
+            .show()
     }
 
     private fun deleteCachedApk(file: File) {
@@ -869,10 +813,6 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AccountHost {
         if (error is DashboardHttpException && error.status == 401) refreshAccount(force = true)
     }
 
-    private data class UpdateCheck(val release: DashboardRelease?)
-
-
-
     companion object {
         const val TAG = "MainActivity"
         const val ACTION_OPEN_FEEDBACK = "com.hujiayucc.hook.OPEN_FEEDBACK"
@@ -884,7 +824,6 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AccountHost {
         private const val KEY_VERIFIED_APK = "verified_apk"
         private val dashboardActions = setOf(AccessUi.ACCOUNT, ACTION_OPEN_FEEDBACK, ACTION_OPEN_MESSAGES, ACTION_OPEN_UPDATES, ACTION_OPEN_PRIVACY)
         private val dashboardTabs = setOf(R.id.dashboard_tab_home, R.id.dashboard_tab_apps, R.id.dashboard_tab_rules, R.id.dashboard_tab_profile)
-        private const val LANGUAGE_PREF_KEY = "language"
         private const val REQUEST_AUTO_SKIP_POST_NOTIFICATIONS = 2603
         private const val REQUEST_MESSAGE_NOTIFICATIONS = 2604
     }

@@ -97,10 +97,10 @@ class DashboardDeviceTest {
         if (!app.installed) {
             val context = row.context
             val lines = row.findViewById<TextView>(R.id.action).text.lines()
-            assertEquals(context.getString(R.string.dashboard_missing), lines.first())
+            assertEquals(context.getString(R.string.dashboard_missing), row.findViewById<TextView>(R.id.dashboard_app_status).text.toString())
             val versions = app.rule!!.versions
             val tested = versions.joinToString().ifEmpty { context.getString(R.string.dashboard_common_version) }
-            assertEquals(context.getString(R.string.dashboard_tested_version, tested), lines[1])
+            assertEquals(context.getString(R.string.dashboard_tested_version, tested), lines.first())
         }
         val details = row.findViewById<View>(R.id.info_button)
         val toggle = row.findViewById<View>(R.id.switch_button)
