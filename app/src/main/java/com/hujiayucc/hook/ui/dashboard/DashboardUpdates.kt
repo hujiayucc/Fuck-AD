@@ -35,11 +35,17 @@ internal class DashboardUpdates(context: Context, private val api: DashboardApi)
             if (e.status == 404 && api.supported()) return null
             throw e
         }
+        return validatedRelease(manifest, channel)
+    }
+
+    internal fun validatedRelease(manifest: JSONObject, channel: String): DashboardRelease? {
         val version = manifest.optLong("versionCode", -1)
-        if (version < 1) throw UpdateProblem(R.string.dashboard_invalid_package)
+        if (version < 1 || manifest.optString("channel", channel) != channel) {
+            throw UpdateProblem(R.string.dashboard_invalid_package)
+        }
         if (version <= BuildConfig.VERSION_CODE) return null
         val release = parseRelease(manifest, version)
-        if (!InstallationSignature.acceptsRelease(release.certificateSha256)) {
+        if (release.versionName.isBlank() || !InstallationSignature.acceptsRelease(release.certificateSha256)) {
             throw UpdateProblem(R.string.dashboard_invalid_package)
         }
         return release
