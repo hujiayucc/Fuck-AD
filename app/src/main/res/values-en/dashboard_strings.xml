@@ -15,9 +15,6 @@
     <string name="dashboard_week_accessibility">%1$s over the last seven days, oldest to newest: %2$s</string>
     <string name="dashboard_rank">Most skipped apps</string>
     <string name="dashboard_count_app">%1$s · %2$d</string>
-    <string name="dashboard_result_verified">Confirmed</string>
-    <string name="dashboard_result_failed">Failed</string>
-    <string name="dashboard_result_unconfirmed">Unconfirmed</string>
     <string name="dashboard_paused">Auto-skip paused</string>
     <string name="dashboard_active">Auto-skip on</string>
     <string name="dashboard_inactive">Auto-skip off</string>
@@ -75,6 +72,7 @@
     <string name="dashboard_message_unread">Unread · %1$s</string>
     <string name="dashboard_settings">Settings</string>
     <string name="dashboard_privacy">Privacy</string>
+    <string name="dashboard_debug_logs">Debug logging</string>
     <string name="dashboard_backup">Backup and sync</string>
     <string name="dashboard_appearance">Appearance</string>
     <string name="dashboard_theme_system">System</string>
@@ -85,6 +83,7 @@
     <string name="dashboard_channel_beta">Beta</string>
     <string name="dashboard_channel">Update channel</string>
     <string name="dashboard_check_update">Check for updates</string>
+    <string name="dashboard_latest_version">Latest version: %1$s (%2$d)</string>
     <string name="dashboard_find_update">%1$s (%2$d) is available</string>
     <string name="dashboard_download_verify">Download and verify</string>
     <string name="dashboard_saved_apk">APK saved</string>
@@ -102,6 +101,8 @@
     <string name="dashboard_already_requested">This app version already has a request.</string>
     <string name="dashboard_required">Required</string>
     <string name="dashboard_mark_read">Mark as read</string>
+    <string name="dashboard_trial_summary">Eligible accounts can try it for one hour on one device.</string>
+    <string name="dashboard_signout_confirm">Sign out of this account?</string>
     <plurals name="dashboard_unread_count">
         <item quantity="one">%1$d unread support message</item>
         <item quantity="other">%1$d unread support messages</item>
@@ -136,8 +137,7 @@
     <string name="dashboard_log_day">Last 24 hours</string>
     <string name="dashboard_log_details">Detailed hit log</string>
     <string name="dashboard_log_month">Last 30 days</string>
-    <string name="dashboard_log_result">Result</string>
-    <string name="dashboard_log_search">Search app or rule</string>
+    <string name="dashboard_log_search">Search apps, subscriptions or rules</string>
     <string name="dashboard_log_unknown_source">Unknown source</string>
     <string name="dashboard_log_time">Time</string>
     <string name="dashboard_log_week">Last 7 days</string>
@@ -147,7 +147,6 @@
     <string name="dashboard_pause_manual">Until resumed manually</string>
     <string name="dashboard_paused_until">Paused · %1$s</string>
     <string name="dashboard_protect_app">Protect sensitive screens in this app</string>
-    <string name="dashboard_result_changed">Unverified screen change</string>
     <string name="dashboard_resume">Resume</string>
     <plurals name="dashboard_retention">
         <item quantity="one">Retain details for %1$d day</item>
@@ -155,4 +154,19 @@
     </plurals>
     <string name="dashboard_retention_title">Detailed log retention</string>
     <string name="dashboard_rule_sources">Rule sources for this app</string>
+    <string name="overview_today">Today</string>
+    <string name="overview_total">Total</string>
+    <string name="overview_count">%1$s</string>
+    <string name="overview_rule_overview">Rule overview</string>
+    <string name="overview_rule_total">Rules</string>
+    <string name="overview_feeds">Subscriptions</string>
+    <string name="overview_skips">Skipped today</string>
+    <string name="overview_rule_detail">Built-in, subscribed and local rules</string>
+    <string name="overview_feed_detail">Sources and automatic updates</string>
+    <string name="overview_log_detail">Review recent rule matches</string>
+    <string name="overview_recent_hits">Recent matches</string>
+    <string name="overview_view_all">View all</string>
+    <string name="overview_on">On</string>
+    <string name="overview_off">Off</string>
+    <string name="overview_paused">Paused</string>
 </resources>

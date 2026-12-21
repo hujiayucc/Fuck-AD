@@ -1,0 +1,24 @@
+<resources>
+    <string name="feed_overview">訂閱概覽</string>
+    <string name="feed_tools">訂閱工具</string>
+    <string name="feed_auto">自動更新</string>
+    <string name="feed_history">歷史版本</string>
+    <string name="feed_preview">試執行</string>
+    <string name="feed_preview_note">僅預覽匹配，不執行點擊</string>
+    <string name="feed_more">展開完整結果</string>
+    <string name="feed_less">收合結果</string>
+    <string name="rule_advanced">進階設定</string>
+    <string name="rule_adv_open">已展開</string>
+    <string name="rule_adv_closed">已收合</string>
+    <string name="rule_input">模擬點擊</string>
+    <string name="rule_service">服務保活</string>
+    <string name="rule_updated">最近更新 · %1$s</string>
+    <string name="rule_count_label">%1$s %2$d</string>
+    <string name="rule_empty">沒有符合條件的規則</string>
+    <string name="rule_any_package">全部應用程式</string>
+    <string name="rule_metadata">優先級 %1$d · 冷卻 %2$d ms</string>
+    <string name="rule_target">%1$s「%2$s」</string>
+    <string name="rule_selectors">GKD 選擇器 × %1$d</string>
+    <string name="rule_tap">點擊%1$s</string>
+    <string name="rule_count_sources">訂閱來源</string>
+</resources>

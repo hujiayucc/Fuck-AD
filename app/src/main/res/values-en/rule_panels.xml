@@ -1,0 +1,24 @@
+<resources>
+    <string name="feed_overview">Overview</string>
+    <string name="feed_tools">Subscription tools</string>
+    <string name="feed_auto">Auto-update</string>
+    <string name="feed_history">Version history</string>
+    <string name="feed_preview">Preview matches</string>
+    <string name="feed_preview_note">Preview matches without tapping</string>
+    <string name="feed_more">Show full result</string>
+    <string name="feed_less">Collapse result</string>
+    <string name="rule_advanced">Advanced settings</string>
+    <string name="rule_adv_open">Expanded</string>
+    <string name="rule_adv_closed">Collapsed</string>
+    <string name="rule_input">Tap simulation</string>
+    <string name="rule_service">Service keep-alive</string>
+    <string name="rule_updated">Last update · %1$s</string>
+    <string name="rule_count_label">%1$s %2$d</string>
+    <string name="rule_empty">No matching rules</string>
+    <string name="rule_any_package">All apps</string>
+    <string name="rule_metadata">Priority %1$d · %2$d ms cooldown</string>
+    <string name="rule_target">%1$s “%2$s”</string>
+    <string name="rule_selectors">GKD selectors × %1$d</string>
+    <string name="rule_tap">Tap · %1$s</string>
+    <string name="rule_count_sources">Sources</string>
+</resources>

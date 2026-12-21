@@ -13,6 +13,11 @@ import android.widget.TextView
 import androidx.annotation.StringRes
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import com.google.android.material.R.attr
 import com.google.android.material.color.MaterialColors
 import com.hujiayucc.hook.R
 import org.json.JSONArray
@@ -66,6 +71,94 @@ internal fun LinearLayout.card(@StringRes title: Int, render: LinearLayout.() ->
     addView(box, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
         setMargins(spacing, context.dp(8), spacing, context.dp(4))
     })
+}
+
+internal fun LinearLayout.panel(block: LinearLayout.() -> Unit) = dashboardGroup {
+    setPadding(context.dp(16), context.dp(12), context.dp(16), context.dp(12))
+    block()
+}
+
+internal fun Context.horizontal() = LinearLayout(this).apply {
+    orientation = LinearLayout.HORIZONTAL
+    gravity = Gravity.CENTER_VERTICAL
+}
+
+internal fun LinearLayout.heading(@StringRes label: Int, end: View? = null) {
+    val header = context.horizontal()
+    header.text(context.getString(label), true).layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
+    if (end != null) header.addView(end, WRAP_CONTENT, WRAP_CONTENT)
+    addView(header, MATCH_PARENT, WRAP_CONTENT)
+}
+
+internal fun Context.caption(value: CharSequence) = TextView(this).apply {
+    text = value
+    textSize = 13f
+    setTextColor(color(attr.colorOnSurfaceVariant))
+}
+
+internal fun TextView.badge(value: String, ink: Int, fill: Int? = null) {
+    text = value
+    textSize = 12f
+    setTextColor(ink)
+    setPadding(context.dp(9), context.dp(4), context.dp(9), context.dp(4))
+    background = GradientDrawable().apply {
+        cornerRadius = context.dp(12).toFloat()
+        setColor(fill ?: MaterialColors.layer(color(attr.colorSurface), ink, 0.11f))
+    }
+}
+
+internal fun Context.dashboardButton(
+    label: CharSequence, symbol: Int, primary: Boolean = false, onClick: () -> Unit
+) = MaterialButton(this).apply {
+    val ink = context.getColor(if (primary) R.color.on_theme else R.color.accent_ink)
+    backgroundTintList = ColorStateList.valueOf(context.getColor(if (primary) R.color.theme else R.color.accent_soft))
+    setTextColor(ink)
+    text = label
+    isAllCaps = false
+    textSize = 14f
+    setIconResource(symbol)
+    iconTint = ColorStateList.valueOf(ink)
+    iconSize = context.dp(20)
+    iconPadding = context.dp(6)
+    iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+    minHeight = context.dp(48)
+    setPaddingRelative(context.dp(12), context.dp(6), context.dp(12), context.dp(6))
+    setOnClickListener { onClick() }
+}
+
+/** Common item for the full log and both dashboard previews. */
+internal class HitLogRow(context: Context) : LinearLayout(context) {
+    private val time = context.caption("")
+    private val app = TextView(context)
+    private val rule = context.caption("")
+
+    init {
+        val stacked = context.resources.configuration.run { screenWidthDp < 360 || fontScale >= 1.3f }
+        orientation = if (stacked) VERTICAL else HORIZONTAL
+        setPadding(0, context.dp(12), 0, context.dp(12))
+        minimumHeight = context.dp(64)
+        isScreenReaderFocusable = true
+        time.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        time.setPaddingRelative(0, context.dp(if (stacked) 0 else 2), context.dp(12), 0)
+        addView(time, WRAP_CONTENT, WRAP_CONTENT)
+        val labels = context.dashboardColumn()
+        app.textSize = 16f
+        app.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        app.setTextColor(color(attr.colorOnSurface))
+        rule.textSize = 14f
+        rule.setPadding(0, context.dp(4), 0, 0)
+        labels.addView(app)
+        labels.addView(rule)
+        addView(labels, if (stacked) LayoutParams(MATCH_PARENT, WRAP_CONTENT) else LayoutParams(0, WRAP_CONTENT, 1f))
+    }
+
+    fun bind(clock: String, name: String, title: String) {
+        time.text = clock
+        time.visibility = if (clock.isEmpty()) GONE else VISIBLE
+        app.text = name
+        rule.text = title
+        rule.visibility = if (title.isEmpty()) GONE else VISIBLE
+    }
 }
 
 internal fun Context.dashboardScroll(content: View) = ScrollView(this).apply {

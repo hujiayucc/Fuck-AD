@@ -15,9 +15,6 @@
     <string name="dashboard_week_accessibility">%1$s近七天資料，從早到晚：%2$s</string>
     <string name="dashboard_rank">自動略過排行</string>
     <string name="dashboard_count_app">%1$s · %2$d 次</string>
-    <string name="dashboard_result_verified">已確認</string>
-    <string name="dashboard_result_failed">失敗</string>
-    <string name="dashboard_result_unconfirmed">未確認</string>
     <string name="dashboard_paused">自動略過已暫停</string>
     <string name="dashboard_active">自動略過已開啟</string>
     <string name="dashboard_inactive">自動略過已關閉</string>
@@ -74,6 +71,7 @@
     <string name="dashboard_message_unread">未讀 · %1$s</string>
     <string name="dashboard_settings">設定</string>
     <string name="dashboard_privacy">隱私</string>
+    <string name="dashboard_debug_logs">偵錯記錄</string>
     <string name="dashboard_backup">備份與同步</string>
     <string name="dashboard_appearance">外觀</string>
     <string name="dashboard_theme_system">跟隨系統</string>
@@ -84,6 +82,7 @@
     <string name="dashboard_channel_beta">測試版</string>
     <string name="dashboard_channel">更新管道</string>
     <string name="dashboard_check_update">檢查更新</string>
+    <string name="dashboard_latest_version">最新版本　%1$s（%2$d）</string>
     <string name="dashboard_find_update">發現新版本 %1$s（%2$d）</string>
     <string name="dashboard_download_verify">下載並驗證</string>
     <string name="dashboard_saved_apk">APK 已儲存</string>
@@ -101,6 +100,8 @@
     <string name="dashboard_already_requested">該應用程式版本已有支援申請。</string>
     <string name="dashboard_required">必填</string>
     <string name="dashboard_mark_read">標記為已讀</string>
+    <string name="dashboard_trial_summary">符合資格的帳戶可試用 1 小時，限 1 部裝置。</string>
+    <string name="dashboard_signout_confirm">確定登出目前的帳戶嗎？</string>
     <plurals name="dashboard_unread_count">
         <item quantity="other">%1$d 則未讀支援訊息</item>
     </plurals>
@@ -133,8 +134,7 @@
     <string name="dashboard_log_day">最近 24 小時</string>
     <string name="dashboard_log_details">詳細命中記錄</string>
     <string name="dashboard_log_month">最近 30 天</string>
-    <string name="dashboard_log_result">結果</string>
-    <string name="dashboard_log_search">搜尋應用程式或規則</string>
+    <string name="dashboard_log_search">搜尋應用程式、訂閱或規則</string>
     <string name="dashboard_log_unknown_source">未知來源</string>
     <string name="dashboard_log_time">時間</string>
     <string name="dashboard_log_week">最近 7 天</string>
@@ -144,11 +144,25 @@
     <string name="dashboard_pause_manual">直到手動恢復</string>
     <string name="dashboard_paused_until">已暫停 · %1$s</string>
     <string name="dashboard_protect_app">保護此應用程式的敏感畫面</string>
-    <string name="dashboard_result_changed">畫面已變更，結果尚未確認</string>
     <string name="dashboard_resume">恢復</string>
     <plurals name="dashboard_retention">
         <item quantity="other">保留詳細記錄 %1$d 天</item>
     </plurals>
     <string name="dashboard_retention_title">詳細記錄保留期限</string>
     <string name="dashboard_rule_sources">此應用程式的規則來源</string>
+    <string name="overview_today">今日</string>
+    <string name="overview_total">累計</string>
+    <string name="overview_count">%1$s 次</string>
+    <string name="overview_rule_overview">規則概覽</string>
+    <string name="overview_rule_total">規則總數</string>
+    <string name="overview_feeds">訂閱數量</string>
+    <string name="overview_skips">今日跳過</string>
+    <string name="overview_rule_detail">管理內建、訂閱和本機規則</string>
+    <string name="overview_feed_detail">管理訂閱來源與自動更新</string>
+    <string name="overview_log_detail">查看規則命中記錄</string>
+    <string name="overview_recent_hits">最近命中</string>
+    <string name="overview_view_all">檢視全部</string>
+    <string name="overview_on">已開啟</string>
+    <string name="overview_off">已關閉</string>
+    <string name="overview_paused">已暫停</string>
 </resources>

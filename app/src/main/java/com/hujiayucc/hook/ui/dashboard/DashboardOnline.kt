@@ -204,10 +204,10 @@ internal class DashboardOnline(private val host: MainActivity, private val api: 
     ) = list(title, client, { session, page -> loadPage(session, page, PAGE_SIZE) }, header, render)
 
     override fun addText(container: LinearLayout, value: CharSequence, prominent: Boolean) =
-        container.text(value, prominent)
+        if (container is ProfileAccount) container.status(value) else container.text(value, prominent)
 
     override fun addAction(container: LinearLayout, label: Int, selected: () -> Unit) =
-        container.action(label, selected)
+        if (container is ProfileAccount) container.accountAction(label, selected) else container.action(label, selected)
 
     override fun toast(message: Int) = host.dashboardToast(message)
 

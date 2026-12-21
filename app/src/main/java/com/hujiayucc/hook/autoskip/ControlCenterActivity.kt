@@ -13,7 +13,10 @@ import android.text.InputFilter
 import android.text.InputType
 import android.view.View
 import android.view.ViewGroup
-import android.widget.ArrayAdapter
+import android.widget.BaseAdapter
+import android.graphics.drawable.ColorDrawable
+import com.google.android.material.color.MaterialColors
+import com.hujiayucc.hook.ui.dashboard.HitLogRow
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ScrollView
@@ -25,7 +28,8 @@ import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textfield.TextInputEditText
-import com.google.android.material.textfield.TextInputLayout
+import com.hujiayucc.hook.databinding.DashboardSearchBinding
+import com.hujiayucc.hook.ui.dashboard.dashboardButton
 import com.hujiayucc.hook.R
 import com.hujiayucc.hook.ui.activity.BaseActivity
 import com.hujiayucc.hook.ui.activity.MainActivity
@@ -48,7 +52,6 @@ class ControlCenterActivity : BaseActivity<View>() {
     private val format = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
     private var generation = 0
     private var logQuery = ""
-    private var logResult = 0
     private var logPeriod = 0
     private var logPackage: String? = null
 
@@ -56,7 +59,6 @@ class ControlCenterActivity : BaseActivity<View>() {
         super.onCreate(savedInstanceState)
         logQuery = savedInstanceState?.getString("query").orEmpty()
         logPackage = savedInstanceState?.getString("logPackage")
-        logResult = savedInstanceState?.getInt("logResult") ?: 0
         logPeriod = savedInstanceState?.getInt("logPeriod") ?: 0
         val root = dashboardColumn().apply {
             fitsSystemWindows = true
@@ -66,7 +68,10 @@ class ControlCenterActivity : BaseActivity<View>() {
         }
         toolbar = MaterialToolbar(this)
         root.addView(toolbar, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
-        body = dashboardColumn().apply { setPadding(dp(16), dp(8), dp(16), dp(16)) }
+        body = dashboardColumn().apply {
+            val margin = if (intent.getStringExtra("page") == "subscriptions") 0 else dp(16)
+            setPadding(margin, dp(8), margin, dp(16))
+        }
         val content = if (intent.getStringExtra("page") == "logs") body else ScrollView(this).apply {
             isFillViewport = true
             addView(body)
@@ -86,7 +91,6 @@ class ControlCenterActivity : BaseActivity<View>() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("query", logQuery)
         outState.putString("logPackage", logPackage)
-        outState.putInt("logResult", logResult)
         outState.putInt("logPeriod", logPeriod)
         super.onSaveInstanceState(outState)
     }
@@ -108,16 +112,16 @@ class ControlCenterActivity : BaseActivity<View>() {
 
     internal fun toggle(
         title: String, checked: Boolean, restricted: Boolean = true, mayDisable: Boolean = false,
-        change: (Boolean) -> Unit
+        parent: LinearLayout = body, change: (Boolean) -> Unit
     ) {
-        body.addView(MaterialSwitch(this).apply {
+        parent.addView(MaterialSwitch(this).apply {
             text = title
             isChecked = checked
             minHeight = dp(48)
             AccessUi.mark(this, restricted && !DeviceAccess.allowed)
             setOnCheckedChangeListener { _, enabled ->
                 if (!restricted || (mayDisable && !enabled) || AccessUi.require(context)) change(enabled)
-                else isChecked = checked
+                else isChecked = !enabled
             }
         })
     }
@@ -128,7 +132,7 @@ class ControlCenterActivity : BaseActivity<View>() {
             .setPositiveButton(android.R.string.ok) { _, _ -> yes() }.show()
     }
 
-    internal fun <T> work(block: () -> T, done: (T) -> Unit) {
+    internal fun <T> work(block: () -> T, onFailure: () -> Unit = {}, done: (T) -> Unit) {
         if (isDestroyed || isFinishing) return
         val started = generation
         try {
@@ -137,6 +141,7 @@ class ControlCenterActivity : BaseActivity<View>() {
                 handler.post {
                     if (isDestroyed || isFinishing || started != generation) return@post
                     result.onSuccess(done).onFailure { error ->
+                        onFailure()
                         val message = if (error is DashboardHttpException) when (error.status) {
                             401 -> AuthorR.string.dashboard_login_required
                             404, 405, 501, 503 -> R.string.dashboard_service_unavailable
@@ -148,7 +153,10 @@ class ControlCenterActivity : BaseActivity<View>() {
                 }
             }
         } catch (_: RejectedExecutionException) {
-            if (!isDestroyed && !isFinishing) notify(R.string.dashboard_failure)
+            if (!isDestroyed && !isFinishing) {
+                onFailure()
+                notify(R.string.dashboard_failure)
+            }
         }
     }
 
@@ -161,7 +169,7 @@ class ControlCenterActivity : BaseActivity<View>() {
             "app" -> page(R.string.dashboard_app_config, ::renderApp)
             "privacy" -> page(R.string.dashboard_privacy, ::renderPrivacy)
             "backup" -> page(R.string.dashboard_backup) { renderBackup() }
-            "subscriptions" -> page(R.string.dashboard_subscriptions) { renderSubscriptions() }
+            "subscriptions" -> page(R.string.dashboard_subscriptions) { renderSubscriptions(body) }
             else -> finish()
         }
     }
@@ -175,63 +183,64 @@ class ControlCenterActivity : BaseActivity<View>() {
 
     private fun action(@StringRes title: Int, click: () -> Unit) = action(getString(title), click)
 
-    private fun renderLogs() {
-        val search = TextInputLayout(this).apply {
-            hint = getString(R.string.dashboard_log_search)
-        }
-        val field = TextInputEditText(search.context).apply {
-            isSingleLine = true
-            setText(logQuery)
-        }
-        search.addView(field)
-        body.addView(search)
-        val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        body.addView(controls)
-        val resultButton = filterButton(R.string.dashboard_log_result, controls)
-        val periodButton = filterButton(R.string.dashboard_log_time, controls)
-        val appsButton = filterButton(R.string.dashboard_apps, controls)
-        action(R.string.auto_skip_clear_logs) {
-            confirm(getString(R.string.dashboard_clear_log_confirm)) {
-                work(block = { AutoSkipHitLogStore.clearHitLogs(applicationContext) }) { refresh() }
+    override fun onCreateOptionsMenu(menu: android.view.Menu): Boolean {
+        if (intent.getStringExtra("page") != "logs") return super.onCreateOptionsMenu(menu)
+        menu.add(R.string.auto_skip_clear_logs).apply {
+            setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_IF_ROOM)
+            setOnMenuItemClickListener {
+                confirm(getString(R.string.dashboard_clear_log_confirm)) {
+                    work(block = { AutoSkipHitLogStore.clearHitLogs(applicationContext) }) { refresh() }
+                }
+                true
             }
         }
+        return true
+    }
+
+    private fun renderLogs() {
+        val search = DashboardSearchBinding.inflate(layoutInflater, body, true)
+        val field = search.dashboardAppSearch.apply {
+            setHint(R.string.dashboard_log_search)
+            setText(logQuery)
+        }
+        val controls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(6), 0, dp(4))
+        }
+        body.addView(controls)
+        val periodButton = filterButton(R.string.dashboard_log_time, controls)
+        val appsButton = filterButton(R.string.dashboard_apps, controls)
         val list = ListView(this).apply {
-            divider = null
+            divider = ColorDrawable(MaterialColors.getColor(this, com.google.android.material.R.attr.colorOutlineVariant))
+            dividerHeight = dp(1)
             isNestedScrollingEnabled = true
         }
         body.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         val empty = body.text(getString(R.string.dashboard_loading))
         work(block = {
-            val formatter = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
-            val rows = AutoSkipHitLogStore.hitLogs(applicationContext)
-            val apps = rows.map(AutoSkipHitLog::packageName).distinct().associateWith { pkg ->
-                runCatching {
-                    @Suppress("DEPRECATION")
-                    val info = packageManager.getApplicationInfo(pkg, 0)
-                    packageManager.getApplicationLabel(info).toString()
-                }.getOrDefault(pkg)
-            }
-            val entries = rows.map { item ->
-                val app = apps.getValue(item.packageName)
-                val timestamp = formatter.format(Date(item.time))
-                val details = app + " · " + timestamp + " · " + status(item)
-                LogEntry(item, item.ruleName + "\n" + details, app)
-            }
-            entries to apps
+            val formatter = HitLogFormatter(this)
+            val entries = AutoSkipHitLogStore.hitLogs(applicationContext).map(formatter::entry)
+            entries to entries.associate { it.item.packageName to it.app }
         }) { (rows, apps) ->
             val packages = apps.keys.sortedBy(apps::getValue)
-            var visible = emptyList<LogEntry>()
-            val results = intArrayOf(
-                R.string.dashboard_log_all, R.string.dashboard_result_verified, R.string.dashboard_result_changed,
-                R.string.dashboard_result_failed, R.string.dashboard_result_unconfirmed
-            )
+            var visible = emptyList<HitLogEntry>()
+            val adapter = object : BaseAdapter() {
+                override fun getCount() = visible.size
+                override fun getItem(position: Int) = visible[position]
+                override fun getItemId(position: Int) = position.toLong()
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                    val item = getItem(position)
+                    return (convertView as? HitLogRow ?: HitLogRow(parent.context)).apply {
+                        bind(item.clock, item.app, item.title)
+                    }
+                }
+            }
+            list.adapter = adapter
             val periods = intArrayOf(
                 R.string.dashboard_log_all, R.string.dashboard_log_day,
                 R.string.dashboard_log_week, R.string.dashboard_log_month
             )
-            val kinds = listOf("", "confirmed", "changed", "failed", "unverified")
             fun update() {
-                resultButton.setText(if (logResult == 0) R.string.dashboard_log_result else results[logResult])
                 periodButton.setText(if (logPeriod == 0) R.string.dashboard_log_time else periods[logPeriod])
                 appsButton.text = apps[logPackage] ?: getString(R.string.dashboard_apps)
                 val days = listOf(0, 1, 7, 30)[logPeriod]
@@ -239,13 +248,13 @@ class ControlCenterActivity : BaseActivity<View>() {
                 visible = rows.filter { row ->
                     val item = row.item
                     (logPackage == null || item.packageName == logPackage) &&
-                        (logResult == 0 || verificationKind(item.result) == kinds[logResult]) &&
                         item.time >= since &&
-                        (logQuery.isBlank() || item.ruleName.contains(logQuery, true) ||
+                        (logQuery.isBlank() || row.title.contains(logQuery, true) ||
                             item.packageName.contains(logQuery, true) || item.ruleId.contains(logQuery, true) ||
                             row.app.contains(logQuery, true))
                 }
-                list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, visible.map(LogEntry::line))
+                adapter.notifyDataSetChanged()
+                list.setSelection(0)
                 list.isVisible = visible.isNotEmpty()
                 empty.setText(R.string.dashboard_empty)
                 empty.isVisible = visible.isEmpty()
@@ -253,9 +262,6 @@ class ControlCenterActivity : BaseActivity<View>() {
             field.doAfterTextChanged {
                 logQuery = it?.toString()?.trim().orEmpty()
                 update()
-            }
-            resultButton.setOnClickListener {
-                choices(R.string.dashboard_log_result, results.map(::getString), logResult) { logResult = it; update() }
             }
             periodButton.setOnClickListener {
                 choices(R.string.dashboard_log_time, periods.map(::getString), logPeriod) { logPeriod = it; update() }
@@ -269,43 +275,26 @@ class ControlCenterActivity : BaseActivity<View>() {
                     update()
                 }
             }
-            list.setOnItemClickListener { _, _, position, _ -> visible.getOrNull(position)?.item?.let(::showEntry) }
+            list.setOnItemClickListener { _, _, position, _ -> visible.getOrNull(position)?.let(::showEntry) }
             update()
         }
     }
 
-    private data class LogEntry(val item: AutoSkipHitLog, val line: String, val app: String)
-
     private fun filterButton(@StringRes label: Int, controls: LinearLayout) =
-        com.google.android.material.button.MaterialButton(
-            this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle
-        ).apply {
-            setText(label)
+        dashboardButton(getString(label),
+            if (label == R.string.dashboard_log_time) R.drawable.dashboard_ic_logs else R.drawable.dashboard_ic_apps
+        ) {}.apply {
             maxLines = 2
             controls.addView(this, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = dp(4)
             })
         }
 
-    private fun status(entry: AutoSkipHitLog): String = getString(when (verificationKind(entry.result)) {
-        "confirmed" -> R.string.dashboard_result_verified
-        "changed" -> R.string.dashboard_result_changed
-        "failed" -> R.string.dashboard_result_failed
-        else -> R.string.dashboard_result_unconfirmed
-    })
-
-    private fun showEntry(entry: AutoSkipHitLog) {
-        val result = buildString {
-            appendLine(entry.packageName)
-            if (entry.activity.isNotBlank()) appendLine(entry.activity)
-            appendLine(format.format(Date(entry.time)))
-            appendLine("${entry.ruleId} · ${status(entry)}")
-            appendLine("${entry.executor} · (${entry.x}, ${entry.y})")
-            append(entry.result)
-        }
+    private fun showEntry(row: HitLogEntry) {
+        val entry = row.item
         val items = dashboardColumn().apply {
             setPadding(dp(20), 0, dp(20), dp(12))
-            text(result)
+            text("${format.format(Date(entry.time))} ${row.app}")
             action(R.string.dashboard_feedback) {
                 startActivity(Intent(this@ControlCenterActivity, MainActivity::class.java)
                     .setAction(MainActivity.ACTION_OPEN_FEEDBACK)
@@ -329,7 +318,7 @@ class ControlCenterActivity : BaseActivity<View>() {
                 }
             }
         }
-        MaterialAlertDialogBuilder(this).setTitle(entry.ruleName).setView(
+        MaterialAlertDialogBuilder(this).setTitle(row.title).setView(
             ScrollView(this).apply { addView(items) }
         ).setPositiveButton(R.string.close, null).show()
     }

@@ -1,0 +1,32 @@
+<com.google.android.material.textfield.TextInputLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    style="@style/Widget.Material3.TextInputLayout.FilledBox"
+    app:boxBackgroundColor="@color/accent_soft"
+    app:boxCornerRadiusTopStart="20dp"
+    app:boxCornerRadiusTopEnd="20dp"
+    app:boxCornerRadiusBottomStart="20dp"
+    app:boxCornerRadiusBottomEnd="20dp"
+    app:boxStrokeWidth="0dp"
+    app:boxStrokeWidthFocused="0dp"
+    app:hintTextColor="@color/accent_ink"
+    app:hintEnabled="false"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    app:endIconMode="clear_text">
+    <com.google.android.material.textfield.TextInputEditText
+        android:id="@+id/dashboard_app_search"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:hint="@string/dashboard_search"
+        android:textColorHint="?attr/colorOnSurfaceVariant"
+        android:drawableStart="@drawable/dashboard_ic_search"
+        android:drawableTint="@color/accent_ink"
+        android:drawablePadding="12dp"
+        android:paddingVertical="12dp"
+        android:gravity="start|center_vertical"
+        android:minHeight="52dp"
+        android:imeOptions="actionSearch"
+        android:inputType="text"
+        android:maxLines="1" />
+</com.google.android.material.textfield.TextInputLayout>
