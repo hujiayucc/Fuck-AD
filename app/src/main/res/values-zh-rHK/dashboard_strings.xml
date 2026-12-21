@@ -135,6 +135,7 @@
     <string name="dashboard_log_month">最近 30 天</string>
     <string name="dashboard_log_result">結果</string>
     <string name="dashboard_log_search">搜尋應用程式或規則</string>
+    <string name="dashboard_log_unknown_source">未知來源</string>
     <string name="dashboard_log_time">時間</string>
     <string name="dashboard_log_week">最近 7 天</string>
     <string name="dashboard_pause_15">15 分鐘</string>

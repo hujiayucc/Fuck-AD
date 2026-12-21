@@ -276,7 +276,7 @@ internal fun serviceKeepAliveCondition(configured: Boolean, unrestricted: Boolea
     return configured && unrestricted
 }
 
-data class AutoSkipHitLog(
+data class AutoSkipHitLog @JvmOverloads constructor(
     val time: Long,
     val packageName: String,
     val activity: String,
@@ -285,7 +285,9 @@ data class AutoSkipHitLog(
     val executor: String,
     val x: Int,
     val y: Int,
-    val result: String
+    val result: String,
+    val sourceId: String = "",
+    val sourceName: String = ""
 ) {
     fun toJson(): JSONObject {
         return JSONObject().apply {
@@ -298,6 +300,8 @@ data class AutoSkipHitLog(
             put("x", x)
             put("y", y)
             put("result", result)
+            if (sourceId.isNotBlank()) put("sourceId", sourceId)
+            if (sourceName.isNotBlank()) put("sourceName", sourceName)
         }
     }
 
@@ -314,7 +318,9 @@ data class AutoSkipHitLog(
                 executor = obj.optString("executor"),
                 x = obj.optInt("x"),
                 y = obj.optInt("y"),
-                result = obj.optString("result")
+                result = obj.optString("result"),
+                sourceId = obj.optString("sourceId"),
+                sourceName = obj.optString("sourceName")
             )
         }
     }

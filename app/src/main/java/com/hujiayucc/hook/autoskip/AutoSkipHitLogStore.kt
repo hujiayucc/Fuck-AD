@@ -131,12 +131,20 @@ internal object AutoSkipHitLogStore {
             JSONObject().put("packageName", it.app).put("count", it.count)
         })
         val module = q.total(1)
+        val formatter = HitLogFormatter(context)
+        val recent = q.recent(cutoff(context), 5).mapNotNull { raw ->
+            val record = JSONObject(raw)
+            val hit = AutoSkipHitLog.fromJson(record) ?: return@mapNotNull null
+            val entry = formatter.entry(hit)
+            record.put("displayLine", entry.line).put("displayTime", entry.clock)
+                .put("displayApp", entry.app).put("displayTitle", entry.title)
+        }
         return JSONObject()
             .put("today", week(0).getLong(6)).put("week", week(0)).put("total", q.total(0))
             .put("moduleToday", week(1).getLong(6)).put("moduleWeek", week(1))
             .put("moduleTotal", module).put("moduleAvailable", module > 0)
             .put("ranking", top(0)).put("moduleRanking", top(1))
             .put("statsEnabled", context.featurePrefs().getBoolean("stats", true))
-            .put("recent", JSONArray(q.recent(cutoff(context), 5).map { JSONObject(it) }))
+            .put("recent", JSONArray(recent))
     }
 }

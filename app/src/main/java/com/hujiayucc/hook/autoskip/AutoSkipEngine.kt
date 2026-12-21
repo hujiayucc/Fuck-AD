@@ -399,7 +399,11 @@ class AutoSkipEngine(
                 executor = result.executor,
                 x = result.point?.x ?: 0,
                 y = result.point?.y ?: 0,
-                result = result.message
+                result = result.message,
+                sourceId = rule.sourceId,
+                sourceName = if (rule.source == AutoSkipRuleSource.SUBSCRIPTION) {
+                    repository.sources().firstOrNull { it.id == rule.sourceId }?.name.orEmpty()
+                } else ""
             )
         )
     }

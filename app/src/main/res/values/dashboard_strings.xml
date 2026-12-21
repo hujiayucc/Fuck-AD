@@ -138,6 +138,7 @@
     <string name="dashboard_log_month">Last 30 days</string>
     <string name="dashboard_log_result">Result</string>
     <string name="dashboard_log_search">Search app or rule</string>
+    <string name="dashboard_log_unknown_source">Unknown source</string>
     <string name="dashboard_log_time">Time</string>
     <string name="dashboard_log_week">Last 7 days</string>
     <string name="dashboard_pause_15">15 minutes</string>
