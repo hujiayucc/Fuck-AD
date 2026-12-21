@@ -4,13 +4,16 @@
 
     <item
             android:id="@+id/menu_search_rules"
-            android:icon="@drawable/ic_search"
+            android:icon="@drawable/dashboard_ic_search"
+            app:iconTint="@color/accent_ink"
             android:title="@string/auto_skip_search_rules"
             app:actionViewClass="androidx.appcompat.widget.SearchView"
             app:showAsAction="always|collapseActionView" />
 
     <item
             android:id="@+id/menu_update_rules"
+            android:icon="@drawable/dashboard_ic_refresh"
+            app:iconTint="@color/accent_ink"
             android:title="@string/auto_skip_update_rules"
             app:showAsAction="ifRoom" />
 
@@ -30,10 +33,6 @@
     <item
             android:id="@+id/menu_manage_subscriptions"
             android:title="@string/auto_skip_manage_subscriptions" />
-
-    <item
-            android:id="@+id/menu_add_local_rule"
-            android:title="@string/auto_skip_add_local_rule" />
 
     <item
             android:id="@+id/menu_import_rules"

@@ -6,22 +6,29 @@ import com.hujiayucc.hook.author.access.AccessUi
 import com.hujiayucc.hook.author.access.observeAccess
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
+import android.content.DialogInterface
 import android.content.Intent
+import android.view.View
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.content.SharedPreferences
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.provider.Settings
+import android.text.InputType
 import android.view.LayoutInflater
 import android.view.Menu
 import android.view.MenuItem
 import android.widget.ArrayAdapter
-import android.widget.EditText
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.SearchView
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
@@ -45,12 +52,15 @@ import com.hujiayucc.hook.autoskip.shouldAutoRepairDaemon
 import com.hujiayucc.hook.utils.PrivilegedPermissionGrantor
 import com.hujiayucc.hook.databinding.ActivityAutoSkipRulesBinding
 import com.hujiayucc.hook.databinding.DialogAutoSkipRuleEditorBinding
+import com.hujiayucc.hook.databinding.DialogAutoSkipRuleImportBinding
 import com.hujiayucc.hook.ui.adapter.AutoSkipRuleAdapter
 import io.github.libxposed.service.XposedService
 import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers
 import io.reactivex.rxjava3.core.Observable
+import io.reactivex.rxjava3.core.Single
 import io.reactivex.rxjava3.disposables.CompositeDisposable
 import io.reactivex.rxjava3.disposables.Disposable
+import io.reactivex.rxjava3.disposables.SerialDisposable
 import io.reactivex.rxjava3.schedulers.Schedulers
 import rikka.shizuku.Shizuku
 import java.text.SimpleDateFormat
@@ -63,6 +73,10 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
     private lateinit var repository: AutoSkipRuleRepository
     private lateinit var adapter: AutoSkipRuleAdapter
     private val disposables = CompositeDisposable()
+    private val importDialogs = mutableSetOf<AlertDialog>()
+    private val ruleFilePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(::previewLocalRuleFile)
+    }
     private lateinit var boundPreferences: SharedPreferences
     private var filter = RuleFilter.ALL
     private var searchQuery = ""
@@ -129,7 +143,7 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
     }
 
     private val restrictedItems = setOf(
-        R.id.menu_update_rules, R.id.menu_add_subscription, R.id.menu_add_local_rule, R.id.menu_import_rules
+        R.id.menu_update_rules, R.id.menu_add_subscription, R.id.menu_import_rules
     )
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
@@ -194,12 +208,8 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
                 showManageSourcesDialog()
                 true
             }
-            R.id.menu_add_local_rule -> {
-                showLocalRuleEditor(null)
-                true
-            }
             R.id.menu_import_rules -> {
-                showImportRulesDialog()
+                showRuleImportOptions()
                 true
             }
             R.id.menu_export_rules -> {
@@ -270,6 +280,8 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
     override fun onDestroy() {
         runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
         disposables.clear()
+        importDialogs.toList().forEach { it.dismiss() }
+        importDialogs.clear()
         super.onDestroy()
     }
 
@@ -807,19 +819,23 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
         )
     }
 
-    private fun showAddSourceDialog() {
-        val input = EditText(this).apply {
-            hint = "https://example.com/auto-skip-rules.json"
+    private fun showAddSourceDialog(fromImport: Boolean = false) {
+        if (!AccessUi.require(this)) return
+        val editor = DialogAutoSkipRuleImportBinding.inflate(layoutInflater)
+        editor.importInputLayout.hint = getString(R.string.auto_skip_subscription_url_hint)
+        editor.importInput.apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             setSingleLine(true)
         }
-        MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.auto_skip_add_subscription)
-            .setView(input)
-            .setPositiveButton(android.R.string.ok) { _, _ ->
-                addSourceAndUpdate(input.text?.toString().orEmpty())
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
+        showImportDialog(
+            MaterialAlertDialogBuilder(this)
+                .setTitle(if (fromImport) R.string.auto_skip_import_url else R.string.auto_skip_add_subscription)
+                .setView(editor.root)
+                .setPositiveButton(R.string.auto_skip_import_preview) { _, _ ->
+                    addSourceAndUpdate(editor.importInput.text?.toString().orEmpty())
+                }
+                .setNegativeButton(R.string.cancel, null)
+        )
     }
 
     private fun showManageSourcesDialog() {
@@ -876,28 +892,181 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
             .show()
     }
 
-    private fun showImportRulesDialog() {
-        val input = EditText(this).apply {
-            minLines = 6
-            maxLines = 12
-            hint = "[{\"id\":\"local.example\",\"name\":\"Example\",\"match\":{\"text\":[\"Skip\"]}}]"
+    private fun showRuleImportOptions() {
+        val options = listOf<Pair<Int, () -> Unit>>(
+            R.string.auto_skip_import_file to ::pickLocalRuleFile,
+            R.string.auto_skip_import_text to ::showLocalRuleTextImport,
+            R.string.auto_skip_import_url to { showAddSourceDialog(fromImport = true) },
+            R.string.auto_skip_visual_rule_editor to { showLocalRuleEditor(null) }
+        )
+        showImportDialog(
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.auto_skip_import_rules)
+                .setItems(options.map { getString(it.first) }.toTypedArray()) { _, which ->
+                    options[which].second()
+                }
+                .setNegativeButton(R.string.cancel, null)
+        )
+    }
+
+    private fun pickLocalRuleFile() {
+        if (!AccessUi.require(this)) return
+        try {
+            // Some document providers have no registered MIME type for .json5 files.
+            ruleFilePicker.launch(arrayOf("*/*"))
+        } catch (_: ActivityNotFoundException) {
+            showLocalImportError(getString(R.string.auto_skip_file_picker_unavailable))
         }
-        MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.auto_skip_import_rules)
-            .setView(input)
-            .setPositiveButton(android.R.string.ok) { _, _ ->
-                val text = input.text?.toString().orEmpty().trim()
-                if (text.startsWith("http://") || text.startsWith("https://")) {
-                    addSourceAndUpdate(text)
-                } else {
-                    runUpdateOperation {
-                        runCatching { repository.importLocalRules(text) }
-                            .getOrElse { error -> AutoSkipUpdateResult(false, error.message ?: getString(R.string.auto_skip_import_failed), 0, 0, 1) }
-                    }
+    }
+
+    private fun previewLocalRuleFile(uri: Uri) {
+        if (!AccessUi.require(this) || isFinishing) return
+        val pending = SerialDisposable()
+        disposables.add(pending)
+        val loading = showImportDialog(
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.auto_skip_import_file)
+                .setMessage(R.string.loading)
+                .setNegativeButton(R.string.cancel, null)
+        ) { disposables.remove(pending) }
+        prepareLocalImport(
+            loading,
+            pending,
+            prepare = { repository.prepareLocalImport(uri, it) },
+            onPrepared = { update ->
+                loading.dismiss()
+                showLocalImportConfirmation(update)
+            },
+            onError = { message ->
+                loading.dismiss()
+                showLocalImportError(message)
+            }
+        )
+    }
+
+    private fun showLocalRuleTextImport() {
+        if (!AccessUi.require(this)) return
+        val editor = DialogAutoSkipRuleImportBinding.inflate(layoutInflater)
+        val pending = SerialDisposable()
+        disposables.add(pending)
+        val dialog = showImportDialog(
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.auto_skip_import_text)
+                .setView(editor.root)
+                .setPositiveButton(R.string.auto_skip_import_preview, null)
+                .setNegativeButton(R.string.cancel, null)
+        ) { disposables.remove(pending) }
+        val preview = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
+        val input = editor.importInput
+        fun enableInput() {
+            if (!dialog.isShowing) return
+            preview.setText(R.string.auto_skip_import_preview)
+            preview.isEnabled = true
+            input.isEnabled = true
+        }
+        preview.setOnClickListener {
+            if (!AccessUi.require(this)) return@setOnClickListener
+            editor.importInputLayout.error = null
+            val json = input.text?.toString().orEmpty()
+            preview.isEnabled = false
+            preview.setText(R.string.loading)
+            input.isEnabled = false
+            prepareLocalImport(
+                dialog,
+                pending,
+                prepare = { repository.prepareLocalImport(json, it) },
+                onPrepared = { update ->
+                    showLocalImportConfirmation(update, onApply = { dialog.dismiss() }, onDismiss = ::enableInput)
+                },
+                onError = { message ->
+                    editor.importInputLayout.error = message
+                    enableInput()
+                }
+            )
+        }
+    }
+
+    private fun prepareLocalImport(
+        dialog: AlertDialog,
+        pending: SerialDisposable,
+        prepare: (CancellationSignal) -> AutoSkipRuleRepository.PreparedUpdate,
+        onPrepared: (AutoSkipRuleRepository.PreparedUpdate) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        pending.set(
+            Single.create<AutoSkipRuleRepository.PreparedUpdate> { emitter ->
+                val cancellation = CancellationSignal()
+                emitter.setCancellable { cancellation.cancel() }
+                if (emitter.isDisposed) return@create
+                try {
+                    emitter.onSuccess(prepare(cancellation))
+                } catch (error: Exception) {
+                    emitter.tryOnError(error)
                 }
             }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
+                .subscribeOn(Schedulers.io())
+                .observeOn(AndroidSchedulers.mainThread())
+                .subscribe({ update ->
+                    if (dialog.isShowing && !isFinishing) {
+                        if (update.result.success) onPrepared(update) else onError(update.result.message)
+                    }
+                }, { error ->
+                    if (dialog.isShowing && !isFinishing) {
+                        onError(error.message ?: getString(R.string.auto_skip_import_failed))
+                    }
+                })
+        )
+    }
+
+    private fun showLocalImportConfirmation(
+        update: AutoSkipRuleRepository.PreparedUpdate,
+        onApply: () -> Unit = {},
+        onDismiss: () -> Unit = {}
+    ) {
+        val result = update.result
+        val message = buildString {
+            append(result.details.take(MAX_DIALOG_CHARS))
+            if (update.overlaps.isNotEmpty()) {
+                append("\n\n").appendLine(getString(R.string.skip_extra_subscription_overlap))
+                append(update.overlaps.joinToString("\n").take(MAX_DIALOG_CHARS))
+            }
+        }
+        val dialog = showImportDialog(
+            MaterialAlertDialogBuilder(this)
+                .setTitle(result.message)
+                .setMessage(message)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.auto_skip_import_confirm, null),
+            onDismiss
+        )
+        val confirm = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
+        confirm.setOnClickListener {
+            if (!AccessUi.require(this)) return@setOnClickListener
+            confirm.isEnabled = false
+            dialog.dismiss()
+            onApply()
+            runUpdateOperation(update.applyUpdate)
+        }
+    }
+
+    private fun showLocalImportError(message: String) {
+        showImportDialog(
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.auto_skip_import_failed)
+                .setMessage(message)
+                .setPositiveButton(R.string.close, null)
+        )
+    }
+
+    private fun showImportDialog(builder: MaterialAlertDialogBuilder, onDismiss: () -> Unit = {}): AlertDialog {
+        val dialog = builder.create()
+        importDialogs.add(dialog)
+        dialog.setOnDismissListener {
+            importDialogs.remove(dialog)
+            onDismiss()
+        }
+        dialog.show()
+        return dialog
     }
 
     private fun addSourceAndUpdate(url: String) {
@@ -924,25 +1093,25 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
     }
 
     private fun showLocalRuleJsonEditor(rule: AutoSkipRule?) {
-        val input = EditText(this).apply {
-            minLines = 10
-            maxLines = 18
-            setHorizontallyScrolling(true)
+        if (!AccessUi.require(this)) return
+        val editor = DialogAutoSkipRuleImportBinding.inflate(layoutInflater)
+        val input = editor.importInput.apply {
             setText(rule?.toJson()?.toString(2) ?: defaultLocalRuleJson())
-            setSelection(text.length)
+            setSelection(length())
         }
-        MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.auto_skip_advanced_json)
-            .setView(input)
-            .setPositiveButton(android.R.string.ok) { _, _ ->
-                val localRuleJson = input.text?.toString().orEmpty()
-                runUpdateOperation {
-                    runCatching { repository.saveLocalRule(localRuleJson, rule?.id) }
-                        .getOrElse { error -> AutoSkipUpdateResult(false, error.message ?: getString(R.string.auto_skip_save_failed), 0, 0, 1) }
+        showImportDialog(
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.auto_skip_advanced_json)
+                .setView(editor.root)
+                .setPositiveButton(android.R.string.ok) { _, _ ->
+                    val localRuleJson = input.text?.toString().orEmpty()
+                    runUpdateOperation {
+                        runCatching { repository.saveLocalRule(localRuleJson, rule?.id) }
+                            .getOrElse { error -> AutoSkipUpdateResult(false, error.message ?: getString(R.string.auto_skip_save_failed), 0, 0, 1) }
+                    }
                 }
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
+                .setNegativeButton(R.string.cancel, null)
+        )
     }
 
     private fun confirmDeleteLocalRule(rule: AutoSkipRule) {

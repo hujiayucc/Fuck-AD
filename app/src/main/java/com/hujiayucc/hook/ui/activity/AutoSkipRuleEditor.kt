@@ -38,7 +38,8 @@ internal fun Context.setupRuleEditor(editor: DialogAutoSkipRuleEditorBinding, ru
 
 internal fun buildLocalRuleJson(editor: DialogAutoSkipRuleEditorBinding, oldRule: AutoSkipRule?): String {
     val id = editor.ruleIdInput.textValue().ifBlank { oldRule?.id ?: "local.${System.currentTimeMillis()}" }
-    val match = JSONObject().apply {
+    // Keep imported conditions and application restrictions that have no visual fields.
+    val match = (oldRule?.match?.toJson() ?: JSONObject()).apply {
         put("text", JSONArray(editor.textInput.textList()))
         put("desc", JSONArray(editor.descInput.textList()))
         put("resourceId", JSONArray(editor.resourceIdInput.textList()))
@@ -48,9 +49,9 @@ internal fun buildLocalRuleJson(editor: DialogAutoSkipRuleEditorBinding, oldRule
         put("excludeResourceId", JSONArray(editor.excludeResourceIdInput.textList()))
         put("gkdSelectors", JSONArray(editor.gkdSelectorInput.selectorList()))
         put("excludeGkdSelectors", JSONArray(editor.excludeGkdSelectorInput.selectorList()))
-        put("visible", true)
+        put("visible", oldRule?.match?.visible ?: true)
         val region = editor.regionInput.textValue().ifBlank { "any" }
-        if (region != "any") put("bounds", JSONObject().put("region", region))
+        if (region == "any") remove("bounds") else put("bounds", JSONObject().put("region", region))
     }
     val action = JSONObject().apply {
         put("tapStrategy", editor.tapStrategyInput.textValue().ifBlank { "probe" })
@@ -58,7 +59,7 @@ internal fun buildLocalRuleJson(editor: DialogAutoSkipRuleEditorBinding, oldRule
     return JSONObject().apply {
         put("id", id)
         put("name", editor.ruleNameInput.textValue().ifBlank { id })
-        put("enabled", true)
+        put("enabled", oldRule?.enabled ?: true)
         put("packageName", editor.packageInput.textValue().ifBlank { "*" })
         put("activity", editor.activityInput.textValue().ifBlank { "*" })
         put("priority", editor.priorityInput.textValue().toIntOrNull() ?: oldRule?.priority ?: 50)
