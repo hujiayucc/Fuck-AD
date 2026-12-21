@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="dashboard_tab_accent">#FFAAC4</color>
+    <color name="accent_soft">#39333F</color>
+    <color name="accent_ink">@color/theme</color>
+    <color name="on_attention">@color/on_theme</color>
+    <color name="attention">#FF8496</color>
+    <color name="dashboard_success">#7ADBB6</color>
+    <color name="dashboard_warning">#FFBD77</color>
 </resources>

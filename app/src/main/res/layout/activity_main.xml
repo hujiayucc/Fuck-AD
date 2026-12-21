@@ -219,7 +219,7 @@
             app:contentInsetStart="20dp"
             app:contentInsetEnd="0dp"
             app:titleTextAppearance="@style/TextAppearance.Material3.TitleLarge"
-            app:titleTextColor="@color/dashboard_tab_accent" />
+            app:titleTextColor="@color/accent_ink" />
     </com.hujiayucc.hook.ui.dashboard.DashboardTitleBar>
 
     <com.hujiayucc.hook.ui.dashboard.DashboardNavigationView

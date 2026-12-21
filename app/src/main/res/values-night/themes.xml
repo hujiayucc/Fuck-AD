@@ -1,6 +1,14 @@
 <resources>
     <style name="Base.Theme.XYHook" parent="Theme.Material3.DayNight.NoActionBar">
-        <item name="colorPrimary">@color/theme</item>
+        <!-- Text buttons and dialog actions use colorPrimary directly on surfaces. -->
+        <item name="colorPrimary">@color/accent_ink</item>
+        <item name="colorOnPrimary">?attr/colorSurface</item>
+        <item name="colorPrimaryContainer">@color/theme</item>
+        <item name="colorOnPrimaryContainer">@color/on_theme</item>
+        <item name="colorSecondaryContainer">@color/accent_soft</item>
+        <item name="colorOnSecondaryContainer">@color/accent_ink</item>
+        <item name="materialButtonStyle">@style/BrandButton</item>
+        <item name="materialSwitchStyle">@style/BrandSwitch</item>
         <item name="android:colorControlActivated">?attr/colorPrimary</item>
         <item name="android:navigationBarColor">?attr/BackgroundColor</item>
         <item name="android:statusBarColor">?attr/BackgroundColor</item>
@@ -8,7 +16,7 @@
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:backgroundDimEnabled">false</item>
-        <item name="headerTextColor">@color/text</item>
+        <item name="headerTextColor">@color/on_theme</item>
         <item name="menuColor">@color/text</item>
         <item name="BackgroundColor">#4D000000</item>
     </style>

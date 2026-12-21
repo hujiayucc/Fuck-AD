@@ -13,6 +13,7 @@ import android.graphics.Shader
 import android.os.SystemClock
 import android.view.View
 import androidx.core.graphics.ColorUtils
+import com.hujiayucc.hook.R
 import kotlin.math.abs
 import kotlin.math.min
 
@@ -24,6 +25,7 @@ internal class NavigationGlass(private val bar: DashboardNavigationView) {
     private val gap = bar.paddingBottom
     private val glass = DashboardGlass(bar, atTop = false)
     private val dark = glass.dark
+    private val selection = bar.context.getColor(R.color.theme)
     private val face = LinearGradient(
         0f, 0f, 0.12f, 1f,
         if (dark) intArrayOf(0x42E2E8F6, 0x1BB7C0D2, 0x12DAE8FC, 0x30FFFFFF)
@@ -146,8 +148,9 @@ internal class NavigationGlass(private val bar: DashboardNavigationView) {
         paint.style = Paint.Style.FILL
         // Don't carry the previous frame's rim gradient into the selection or lens fill.
         paint.shader = null
-        paint.color = if (dark) Color.WHITE else Color.BLACK
-        paint.alpha = ((if (dark) 33 else 18) * (1 - reveal)).toInt()
+        paint.color = selection
+        // Tint the frost without hiding the blurred content beneath the selected tab.
+        paint.alpha = ((if (dark) 36 else 68) * (1 - reveal)).toInt()
         val radius = (bottom - top) / 2f - 3f * dp
         if (!traveling || reveal <= 0f) {
             val x = if (traveling) lensX - checked.width / 2f else menu.left + checked.left.toFloat()

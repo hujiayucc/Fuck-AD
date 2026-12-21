@@ -2,7 +2,14 @@
 <resources>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
-    <color name="theme">#8DFF6395</color>
+    <!-- Opaque equivalent of the original activation card over the light surface. -->
+    <color name="theme">#FFA5C4</color>
+    <color name="on_theme">#30262E</color>
+    <color name="accent_soft">#FFE1EC</color>
+    <color name="accent_ink">#51444F</color>
+    <color name="on_attention">@color/white</color>
+    <color name="attention">#D32243</color>
     <color name="text">#CAC4D0</color>
-    <color name="dashboard_tab_accent">#AC2C5B</color>
+    <color name="dashboard_success">#156B4D</color>
+    <color name="dashboard_warning">#955006</color>
 </resources>
