@@ -69,7 +69,7 @@ class ControlCenterActivity : BaseActivity<View>() {
         toolbar = MaterialToolbar(this)
         root.addView(toolbar, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
         body = dashboardColumn().apply {
-            val margin = if (intent.getStringExtra("page") == "subscriptions") 0 else dp(16)
+            val margin = if (intent.getStringExtra("page") in setOf("subscriptions", "daemonLogs")) 0 else dp(16)
             setPadding(margin, dp(8), margin, dp(16))
         }
         val content = if (intent.getStringExtra("page") == "logs") body else ScrollView(this).apply {
@@ -169,6 +169,7 @@ class ControlCenterActivity : BaseActivity<View>() {
             "app" -> page(R.string.dashboard_app_config, ::renderApp)
             "privacy" -> page(R.string.dashboard_privacy, ::renderPrivacy)
             "backup" -> page(R.string.dashboard_backup) { renderBackup() }
+            "daemonLogs" -> page(R.string.watch_logs) { renderDaemonLogs(body) }
             "subscriptions" -> page(R.string.dashboard_subscriptions) { renderSubscriptions(body) }
             else -> finish()
         }
@@ -361,8 +362,10 @@ class ControlCenterActivity : BaseActivity<View>() {
             toggle(getString(R.string.auto_skip_enable), config.global, mayDisable = true) { value ->
                 work(block = {
                     AutoSkipSettings.setEnabled(applicationContext, value)
-                    SkipPolicy.changed()
-                }) { refresh() }
+                }) {
+                    refresh()
+                    if (value) FeatureHub.guideAccessibility(this)
+                }
             }
             lockedAction(getString(R.string.dashboard_current_mode,
                 getString(if (config.mode == AutoSkipAppMode.WHITELIST) R.string.auto_skip_whitelist_mode else R.string.auto_skip_blacklist_mode))) {

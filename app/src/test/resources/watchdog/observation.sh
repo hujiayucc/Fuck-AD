@@ -1,6 +1,6 @@
 HEALTH_FILE=health.json
 DUMP_CALLS=accessibility-calls
-printf '%s\n' '{"serviceConnected":true,"lastConnectedAt":1699999990000,"lastHeartbeatAt":1699999999000}' > "$HEALTH_FILE"
+printf '%s\n' '{"boot":7,"serviceConnected":true,"lastConnectedAt":1699999990000,"lastHeartbeatAt":1699999999000}' > "$HEALTH_FILE"
 
 now_sec() { echo 1700000000; }
 service_pid() { echo 123; }
@@ -41,3 +41,19 @@ for sample in fallback binding crashed dead compact multiline; do
     printf '%s %s %s %s %s %s\n' "$sample" "$observed_bound" "$observed_binding" \
         "$observed_crashed" "$observed_connected" "$(wc -l < "$DUMP_CALLS" | tr -d '[:space:]')"
 done
+
+# A wall clock jump cannot make a stale monotonic heartbeat healthy.
+elapsed_seconds() { echo 1000; }
+for beat in 999000 910000 1002000; do
+    printf '{"boot":7,"serviceConnected":true,"lastConnectedAt":1699999990000,"lastHeartbeatAt":1699999999000,"heartbeatElapsed":%s}\n' "$beat" > "$HEALTH_FILE"
+    observe_service || exit 93
+    if [ "$beat" = 999000 ]; then
+        observed_service_healthy || exit 94
+    elif observed_service_healthy; then
+        exit 95
+    fi
+done
+
+elapsed_seconds() { echo 3000000; }
+printf '%s\n' '{"boot":7,"serviceConnected":true,"lastConnectedAt":1699999990000,"lastHeartbeatAt":1699999999000,"heartbeatElapsed":2999999123}' > "$HEALTH_FILE"
+observe_service && observed_service_healthy && [ "$observed_age" = 1 ] || exit 97

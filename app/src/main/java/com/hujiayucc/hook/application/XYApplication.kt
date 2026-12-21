@@ -31,9 +31,22 @@ class XYApplication : Application(), XposedServiceHelper.OnServiceListener, Acce
 
     override fun accessStores() = AccessStores(prefsBridge, Data.legacyLocal(this))
 
+    internal val initialGrantPublished = java.util.concurrent.CountDownLatch(1)
+
     override fun onLeaseUpdated() {
-        if (AutoSkipDaemonManager.configFile(this).exists()) {
-            AutoSkipDaemonManager.writeConfig(this, preserveExistingEnabled = true)
+        try {
+            val manager = AutoSkipDaemonManager
+            if (!manager.currentPolicy(this)) {
+                manager.invalidateGrant(this)
+                val ok = runCatching {
+                    contentResolver.call(com.hujiayucc.hook.autoskip.FeatureHub.bridge,
+                        "syncPolicy", null, null)?.getBoolean("published") == true
+                }.getOrDefault(false)
+                if (!ok || !manager.currentPolicy(this)) return
+            }
+            manager.publishGrant(this)
+        } finally {
+            initialGrantPublished.countDown()
         }
     }
 
@@ -71,6 +84,9 @@ class XYApplication : Application(), XposedServiceHelper.OnServiceListener, Acce
         XposedServiceHelper.registerListener(this)
         handleAppLocales()
         DeviceAccess.initialize(this)
+        if (android.app.Application.getProcessName() == "$packageName:autoskip") {
+            com.hujiayucc.hook.autoskip.AutoSkipKeepAliveCoordinator.sync(this)
+        }
         if (android.app.Application.getProcessName() == packageName) {
             com.hujiayucc.hook.autoskip.DailySkipWorker.schedule(this)
         }

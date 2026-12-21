@@ -29,6 +29,13 @@ internal object AccessibilitySettingsLease {
         return File(context.applicationContext.noBackupFilesDir, LOCK_DIRECTORY_NAME)
     }
 
+    fun matchesActive(context: Context, token: String): Boolean {
+        val directory = lockDirectory(context)
+        val lease = readLong(File(directory, LEASE_UNTIL_FILE_NAME)) ?: return false
+        return token.isNotBlank() && readText(File(directory, TOKEN_FILE_NAME)) == token &&
+            lease - System.currentTimeMillis() / 1000 in 1..LEASE_SECONDS * 2
+    }
+
     fun acquire(context: Context, operation: String): Lease? {
         return acquire(lockDirectory(context), operation)
     }

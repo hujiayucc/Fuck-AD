@@ -298,7 +298,8 @@ class AutoSkipEngine(
         config: AutoSkipRuntimeConfig,
         revision: Long
     ) {
-        if (revision != SkipPolicy.revision || SkipPolicy.dry(appContext)) return
+        if (revision != SkipPolicy.revision || SkipPolicy.dry(appContext) ||
+            !AutoSkipSettings.isEnabled(appContext) || !SkipPolicy.allowApp(appContext, window.packageName)) return
         val result = clickExecutor.execute(
             rule,
             points,
@@ -311,7 +312,8 @@ class AutoSkipEngine(
                 )
             },
             nodeForAttempt = { point ->
-                if (revision != SkipPolicy.revision || SkipPolicy.dry(appContext)) null
+                if (revision != SkipPolicy.revision || SkipPolicy.dry(appContext) ||
+                    !AutoSkipSettings.isEnabled(appContext) || !SkipPolicy.allowApp(appContext, window.packageName)) null
                 else revalidate(window, matcher, rule, config)?.takeIf { point in it.points }?.node
             }
         )
@@ -418,7 +420,7 @@ class AutoSkipEngine(
         val check = AutoSkipPostClickCheck(original)
 
         fun mayInspect(page: AutoSkipWindow): Boolean =
-            !executor.isShutdown && revision == SkipPolicy.revision && (!rule.isBuiltinSkip || screenReady()) &&
+            !executor.isShutdown && AutoSkipSettings.isEnabled(appContext) && revision == SkipPolicy.revision && (!rule.isBuiltinSkip || screenReady()) &&
                 SkipPolicy.allowApp(appContext, page.packageName) && !SkipPolicy.dry(appContext) &&
                 !repository.isProtected(page.packageName, page.activity) &&
                 refreshRuntimeConfig("verify_config") == config &&

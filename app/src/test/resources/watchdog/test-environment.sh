@@ -21,3 +21,9 @@ dumpsys() { exit 93; }
 cmd() { exit 93; }
 kill() { exit 93; }
 su() { exit 93; }
+
+GRANT_FILE=grant.json
+PENDING_FILE=pending
+WATCHDOG_BOOT=7
+package_stop_state() { echo false; }
+system_query() { "$@"; }

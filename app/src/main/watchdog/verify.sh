@@ -15,6 +15,7 @@ wait_for_service_rebind() {
     baseline_connected_at="$2"
     baseline_heartbeat_at="$3"
     previous_service_pid="$4"
+    verification_start=$(elapsed_seconds) || return 1
     verification_elapsed=0
     if is_positive_decimal "$previous_service_pid"; then
         STATUS_PREVIOUS_SERVICE_PID="$previous_service_pid"
@@ -24,12 +25,13 @@ wait_for_service_rebind() {
     STATUS_VERIFICATION_ELAPSED_SECONDS=0
 
     while [ "$verification_elapsed" -le "$REBIND_VERIFY_TIMEOUT_SECONDS" ]; do
+        daemon_authorized || { STATUS_REASON="cancelled"; return 1; }
         settings_lock_renew || {
             STATUS_REASON="settings_lock_lost"
             STATUS_ATTEMPT_FINISHED_AT=$(now_ms)
             return 1
         }
-        observe_service
+        observe_service || { STATUS_REASON="unknown"; return 1; }
         STATUS_VERIFICATION_ELAPSED_SECONDS="$verification_elapsed"
         if observed_service_healthy &&
             timestamp_is_new "$observed_last_connected_at" "$baseline_connected_at" "$attempt_started_at" &&
@@ -44,10 +46,11 @@ wait_for_service_rebind() {
         fi
         [ "$verification_elapsed" -ge "$REBIND_VERIFY_TIMEOUT_SECONDS" ] && break
         sleep "$REBIND_VERIFY_POLL_SECONDS"
-        verification_elapsed=$((verification_elapsed + REBIND_VERIFY_POLL_SECONDS))
+        verification_now=$(elapsed_seconds) || return 1
+        verification_elapsed=$((verification_now - verification_start))
     done
 
-    observe_service
+    observe_service || { STATUS_REASON="unknown"; return 1; }
     STATUS_VERIFICATION_ELAPSED_SECONDS="$verification_elapsed"
     STATUS_ATTEMPT_FINISHED_AT=$(now_ms)
     if [ "$observed_bound" != "true" ]; then

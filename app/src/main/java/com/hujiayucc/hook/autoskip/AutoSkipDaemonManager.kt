@@ -3,6 +3,8 @@ package com.hujiayucc.hook.autoskip
 import com.hujiayucc.hook.author.access.DeviceAccess
 
 import android.content.Context
+import android.os.SystemClock
+import android.provider.Settings
 import com.hujiayucc.hook.R
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -21,7 +23,7 @@ object AutoSkipDaemonManager {
 
     internal const val STATUS_STALE_AFTER_MS = 90_000L
     internal const val AUTO_REPAIR_COOLDOWN_MS = 15 * 60_000L
-    internal const val CURRENT_STATUS_SCHEMA_VERSION = 5
+    internal const val CURRENT_STATUS_SCHEMA_VERSION = 7
 
     fun configFile(context: Context): File {
         return File(context.applicationContext.noBackupFilesDir, CONFIG_FILE)
@@ -35,51 +37,106 @@ object AutoSkipDaemonManager {
         return File(context.applicationContext.noBackupFilesDir, STATUS_FILE)
     }
 
-    fun writeConfig(
-        context: Context,
-        preserveExistingEnabled: Boolean = false,
-        enabledOverride: Boolean? = null
-    ): Boolean {
-        return runCatching {
-            val appContext = context.applicationContext
-            val file = configFile(appContext)
-            file.parentFile?.mkdirs()
-            val existing = runCatching {
-                if (AutoSkipAtomicFile.exists(file)) AutoSkipAtomicFile.readText(file) else null
-            }.getOrNull()
-            val existingJson = existing?.let { text -> runCatching { JSONObject(text) }.getOrNull() }
-            val daemonEnabled = enabledOverride ?: if (preserveExistingEnabled) {
-                existingJson?.optBoolean("requested", existingJson.optBoolean("enabled"))
-                    ?: AutoSkipSettings.daemonKeepAliveEnabled(appContext)
-            } else {
-                AutoSkipSettings.daemonKeepAliveEnabled(appContext)
+    internal const val SCRIPT_REVISION = 1
+    internal const val MAX_GRANT_MS = 7 * 86_400_000L
+    internal fun grantFile(context: Context) = File(context.noBackupFilesDir, "autoskip_daemon_grant.json")
+    internal fun pendingFile(context: Context) = File(context.noBackupFilesDir, "autoskip_rebind.pending")
+    internal fun primaryUser() = android.os.Process.myUserHandle() == android.os.UserHandle.getUserHandleForUid(0)
+    internal fun boot(context: Context) = runCatching {
+        Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
+    }.getOrDefault(-1)
+
+    internal fun snapshot(file: File): JSONObject? = runCatching {
+        require(file.length() in 1..16384)
+        JSONObject(file.readText())
+    }.getOrNull()
+
+    // AtomicFile.finishWrite can log a rename failure without throwing. Check the
+    // published bytes and invalidate the previous permission on any failure.
+    private fun publish(file: File, json: JSONObject): Boolean = runCatching {
+        val value = json.toString()
+        if (snapshot(file)?.toString() != value) AutoSkipAtomicFile.writeText(file, value)
+        check(file.readText() == value)
+        true
+    }.getOrElse {
+        runCatching { AutoSkipAtomicFile.delete(file) }
+        false
+    }
+
+    // Only the main process owns the locally verified lease.
+    internal fun invalidateGrant(context: Context) =
+        publish(grantFile(context), JSONObject().put("authorized", false))
+
+    internal fun currentPolicy(context: Context): Boolean {
+        val policy = snapshot(configFile(context)) ?: return false
+        return policy.optInt("schema") == CURRENT_STATUS_SCHEMA_VERSION &&
+            policy.optInt("revision") == SCRIPT_REVISION &&
+            policy.opt("enabled") == false && policy.opt("runAuthorized") == false
+    }
+
+    internal fun publishGrant(context: Context): Boolean {
+        val grant = DeviceAccess.snapshot()
+        val remaining = grant.remaining(SystemClock.elapsedRealtime())
+        val boot = boot(context)
+        val valid = remaining in 1..MAX_GRANT_MS && boot >= 0 && primaryUser()
+        val now = System.currentTimeMillis()
+        return publish(grantFile(context), JSONObject().apply {
+            put("schema", CURRENT_STATUS_SCHEMA_VERSION)
+            put("boot", boot)
+            put("authorized", valid)
+            if (valid) {
+                put("authorizedAt", now / 1000)
+                put("authorizedUntil", (now + remaining) / 1000)
+                put("elapsedUntil", grant.until / 1000)
             }
-            // Retain the user's choice independently of the short-lived runtime grant.
-            val now = System.currentTimeMillis()
-            val grant = DeviceAccess.snapshot()
-            val remaining = grant.remaining(android.os.SystemClock.elapsedRealtime())
-            val jsonText = JSONObject().apply {
-                put("requested", daemonEnabled)
-                // Pre-v5 daemons only consult "enabled". Keep them dormant until upgraded.
-                put("enabled", false)
-                put("runAuthorized", daemonEnabled && remaining > 0)
-                if (daemonEnabled && remaining > 0) {
-                    put("authorizedAt", now / 1000L)
-                    put("authorizedUntil", (now + remaining) / 1000L)
-                    put("elapsedUntil", grant.until / 1000L)
-                }
-            }.toString()
-            if (existing == jsonText) return@runCatching true
-            AutoSkipAtomicFile.writeText(file, jsonText)
-            true
-        }.getOrDefault(false)
+        })
+    }
+
+    // Policy is owned by :autoskip. Never copy a previous grant into this file.
+    internal fun writeConfig(context: Context): Boolean {
+        val prefs = context.featurePrefs()
+        val requested = AutoSkipSettings.daemonKeepAliveEnabled(context) && !prefs.getBoolean("daemonCleanup", false)
+        val pause = prefs.getLong("pause", 0)
+        val file = configFile(context)
+        val previous = snapshot(file)
+        val policy = JSONObject().apply {
+            put("schema", CURRENT_STATUS_SCHEMA_VERSION)
+            put("revision", SCRIPT_REVISION)
+            put("enabled", false)
+            put("runAuthorized", false)
+            put("requested", requested)
+            put("verified", requested && prefs.getInt("verifiedDaemon", 0) == CURRENT_STATUS_SCHEMA_VERSION &&
+                prefs.getInt("verifiedRevision", 0) == SCRIPT_REVISION && !prefs.getBoolean("daemonInstalling", false))
+            put("active", requested && primaryUser() && AutoSkipSettings.isEnabled(context) && pause != Long.MAX_VALUE)
+            put("pauseUntil", if (pause == Long.MAX_VALUE) 0 else (pause.coerceAtLeast(0) + 999) / 1000)
+            put("manualPause", pause == Long.MAX_VALUE)
+            put("cleanupPending", prefs.getBoolean("daemonCleanup", false))
+            put("operationFailed", prefs.getBoolean("daemonError", false))
+        }
+        val generation = previous?.remove("generation")
+        policy.put("generation", if (generation is Number && policy.toString() == previous.toString())
+            generation else SystemClock.elapsedRealtimeNanos())
+        return publish(file, policy)
+    }
+
+    internal fun verifiedRunning(context: Context): Boolean {
+        val policy = snapshot(configFile(context)) ?: return false
+        val now = System.currentTimeMillis() / 1000
+        if (!policy.optBoolean("verified") || !policy.optBoolean("active") ||
+            policy.optInt("schema") != CURRENT_STATUS_SCHEMA_VERSION || policy.optInt("revision") != SCRIPT_REVISION ||
+            policy.optLong("pauseUntil") > now) return false
+        val status = readStatus(context) ?: return false
+        val boot = boot(context)
+        val elapsed = SystemClock.elapsedRealtime()
+        return status.pid > 0 && status.isCurrent(boot, elapsed) &&
+            DaemonDiagnostics.validGrant(snapshot(grantFile(context)), boot, now, elapsed / 1000)
     }
 
     fun readStatus(context: Context): DaemonStatus? {
         return runCatching {
             val file = statusFile(context.applicationContext)
             if (!file.exists()) return null
-            val json = JSONObject(file.readText())
+            val json = snapshot(file) ?: return null
             DaemonStatus(
                 processName = json.optString("processName"),
                 pid = json.optInt("pid"),
@@ -108,29 +165,44 @@ object AutoSkipDaemonManager {
                 afterHeartbeatAt = json.optLong("afterHeartbeatAt"),
                 settingsLockOwner = json.optString("settingsLockOwner"),
                 settingsLockLeaseUntil = json.optLong("settingsLockLeaseUntil"),
+                boot = json.optInt("boot", -1),
+                scriptRevision = json.optInt("scriptRevision"),
+                elapsed = json.optLong("elapsed", -1),
+                reason = json.optString("reason"),
                 schemaVersion = json.optInt("schemaVersion", json.optInt("version"))
             )
         }.getOrNull()
     }
 
-    fun installOrUpdate(context: Context): DaemonOperationResult {
+    internal fun installOrUpdate(context: Context): DaemonOperationResult {
         if (!DeviceAccess.allowed) return DaemonOperationResult(false, "authorization required")
-        if (!writeConfig(context, enabledOverride = true)) {
-            return DaemonOperationResult(false, "config write failed")
+        val policy = snapshot(configFile(context))
+        if (!primaryUser() || boot(context) < 0 || policy?.optBoolean("requested") != true) {
+            return DaemonOperationResult(false, "policy unavailable")
         }
         val appContext = context.applicationContext
         val localScript = writeLocalScript(appContext)
             ?: return DaemonOperationResult(false, "script write failed")
+        // The permission prompt may outlive the user's request. Recheck after it returns.
+        if (pendingFile(appContext).exists()) return DaemonOperationResult(false, "review required")
+        val guard = "test \"$(cat ${shellQuote(configFile(context).absolutePath)})\" = ${shellQuote(policy.toString())}"
         val command = listOf(
+            guard,
             "mkdir -p /data/adb/service.d",
             "cp ${shellQuote(localScript.absolutePath)} ${shellQuote("$DAEMON_SCRIPT_PATH.tmp")}",
             "chmod 755 ${shellQuote("$DAEMON_SCRIPT_PATH.tmp")}",
-            "if [ -f ${shellQuote(LEGACY_DAEMON_SCRIPT_PATH)} ]; then sh ${shellQuote(LEGACY_DAEMON_SCRIPT_PATH)} stop; rm -f ${shellQuote(LEGACY_DAEMON_SCRIPT_PATH)}; fi",
+            "if [ -f ${shellQuote(LEGACY_DAEMON_SCRIPT_PATH)} ]; then sh ${shellQuote(LEGACY_DAEMON_SCRIPT_PATH)} stop && rm -f ${shellQuote(LEGACY_DAEMON_SCRIPT_PATH)}; fi",
             "if [ -f ${shellQuote(DAEMON_SCRIPT_PATH)} ]; then sh ${shellQuote(DAEMON_SCRIPT_PATH)} stop; fi",
+            "test ! -e /data/local/tmp/fkad-daemon.pid",
+            "test ! -d /data/local/tmp/fkad-daemon.lock",
+            guard,
+            "test ! -e ${shellQuote(pendingFile(appContext).absolutePath)}",
+            "rm -f ${shellQuote(statusFile(appContext).absolutePath)}",
             "mv -f ${shellQuote("$DAEMON_SCRIPT_PATH.tmp")} ${shellQuote(DAEMON_SCRIPT_PATH)}",
+            guard,
             "sh ${shellQuote(DAEMON_SCRIPT_PATH)} start"
         ).joinToString(" && ")
-        val commandStartedAt = System.currentTimeMillis() / 1_000L * 1_000L
+        val commandStartedAt = SystemClock.elapsedRealtime() / 1000
         if (!DeviceAccess.allowed || !runRootCommand(command)) {
             return DaemonOperationResult(false, "root command failed")
         }
@@ -141,14 +213,19 @@ object AutoSkipDaemonManager {
         }
     }
 
-    fun stopAndUninstall(context: Context): DaemonOperationResult {
-        writeConfig(context, enabledOverride = false)
+    internal fun stopAndUninstall(context: Context): DaemonOperationResult {
+        if (!primaryUser() || snapshot(configFile(context))?.optBoolean("requested") == true)
+            return DaemonOperationResult(false, "stop not published")
         val command = listOf(
             "if [ -f ${shellQuote(DAEMON_SCRIPT_PATH)} ]; then sh ${shellQuote(DAEMON_SCRIPT_PATH)} stop; fi",
             "if [ -f ${shellQuote(LEGACY_DAEMON_SCRIPT_PATH)} ]; then sh ${shellQuote(LEGACY_DAEMON_SCRIPT_PATH)} stop; fi",
-            "rm -f ${shellQuote(DAEMON_SCRIPT_PATH)} ${shellQuote(LEGACY_DAEMON_SCRIPT_PATH)}"
-        ).joinToString("; ")
+            "test ! -e /data/local/tmp/fkad-daemon.pid",
+            "test ! -d /data/local/tmp/fkad-daemon.lock",
+            "rm -f ${shellQuote(DAEMON_SCRIPT_PATH)} ${shellQuote(LEGACY_DAEMON_SCRIPT_PATH)} ${shellQuote("$DAEMON_SCRIPT_PATH.tmp")}",
+            "test ! -e $DAEMON_SCRIPT_PATH && test ! -e $LEGACY_DAEMON_SCRIPT_PATH && test ! -e /data/local/tmp/fkad-daemon.pid"
+        ).joinToString(" && ")
         return if (runRootCommand(command)) {
+            statusFile(context).delete()
             DaemonOperationResult(true, "uninstalled")
         } else {
             DaemonOperationResult(false, "root command failed")
@@ -169,10 +246,12 @@ object AutoSkipDaemonManager {
     }
 
     private fun waitForDaemonStartup(context: Context, startedAt: Long): Boolean {
-        val deadline = System.currentTimeMillis() + STARTUP_VERIFICATION_TIMEOUT_MS
+        val deadline = SystemClock.elapsedRealtime() + STARTUP_VERIFICATION_TIMEOUT_MS
         do {
+            if (!DeviceAccess.allowed || snapshot(configFile(context))?.optBoolean("requested") != true) return false
             val status = readStatus(context)
-            if (status != null && status.pid > 0 && status.lastCheckAt >= startedAt && daemonProcessRunning(status.pid)) {
+            if (status != null && status.pid > 0 && status.elapsed >= startedAt &&
+                status.isCurrent(boot(context), SystemClock.elapsedRealtime()) && daemonProcessRunning(status.pid)) {
                 return true
             }
             try {
@@ -181,7 +260,7 @@ object AutoSkipDaemonManager {
                 Thread.currentThread().interrupt()
                 return false
             }
-        } while (System.currentTimeMillis() < deadline)
+        } while (SystemClock.elapsedRealtime() < deadline)
         return false
     }
 
@@ -194,10 +273,12 @@ object AutoSkipDaemonManager {
 
     private fun runRootCommand(command: String): Boolean {
         return runCatching {
-            val process = Runtime.getRuntime().exec(arrayOf("su", "-c", command))
+            val process = ProcessBuilder("su", "-c", command)
+                .redirectErrorStream(true).redirectOutput(File("/dev/null")).start()
+            process.outputStream.close()
             val finished = process.waitFor(COMMAND_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             if (!finished) {
-                process.destroy()
+                process.destroyForcibly()
                 return false
             }
             process.exitValue() == 0
@@ -238,6 +319,10 @@ data class DaemonStatus(
     val afterHeartbeatAt: Long = 0L,
     val settingsLockOwner: String = "",
     val settingsLockLeaseUntil: Long = 0L,
+    val boot: Int = -1,
+    val elapsed: Long = -1,
+    val scriptRevision: Int = 0,
+    val reason: String = "",
     val schemaVersion: Int = 0
 )
 
@@ -246,7 +331,12 @@ data class DaemonOperationResult(
     val message: String
 )
 
-internal fun shouldAutoRepairDaemon(
+internal fun DaemonStatus.isCurrent(currentBoot: Int, nowMs: Long): Boolean =
+    schemaVersion == AutoSkipDaemonManager.CURRENT_STATUS_SCHEMA_VERSION &&
+        scriptRevision == AutoSkipDaemonManager.SCRIPT_REVISION && boot >= 0 && boot == currentBoot &&
+        elapsed >= 0 && elapsed <= nowMs / 1000 && nowMs / 1000 - elapsed <= AutoSkipDaemonManager.STATUS_STALE_AFTER_MS / 1000
+
+internal fun shouldPromptDaemonRepair(
     daemonEnabled: Boolean,
     statusLastCheckAt: Long?,
     lastRepairAttemptAt: Long,

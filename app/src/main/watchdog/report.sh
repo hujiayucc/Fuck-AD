@@ -1,6 +1,11 @@
 # 对外状态码与原因字段由客户端解析，日志去重键单独维护。
 report_check() {
     case "$1" in
+        unknown|interrupted|manual_check)
+            STATUS_REASON="$1"
+            write_status_if_needed "$1" false false -1 "$recover_count" "$last_recover_at"
+            log_state "$1" "$1"
+            ;;
         config_missing)
             STATUS_REASON="config_missing"
             write_status_if_needed "config_missing" false false -1
@@ -41,10 +46,7 @@ report_wait() {
 }
 
 log_recovery_started() {
-    log_msg "recovery_started mode=$recovery_mode attemptId=$STATUS_ATTEMPT_ID" \
-        "beforePid=${STATUS_BEFORE_SERVICE_PID:-0} beforeBound=$STATUS_BEFORE_BOUND" \
-        "beforeBinding=$STATUS_BEFORE_BINDING beforeCrashed=$STATUS_BEFORE_CRASHED" \
-        "beforeConnectedAt=$STATUS_BEFORE_CONNECTED_AT beforeHeartbeatAt=$STATUS_BEFORE_HEARTBEAT_AT"
+    log_msg recovery_started
 }
 
 report_recovery_result() {
@@ -53,14 +55,5 @@ report_recovery_result() {
         final_service_enabled=true
     fi
     write_status_if_needed "$recovery_action" "$final_service_enabled" "$observed_connected" "$observed_age"
-    log_state "$recovery_action|$STATUS_REASON|$recover_count|$STATUS_ATTEMPT_ID" \
-        "$recovery_action attemptId=$STATUS_ATTEMPT_ID reason=$STATUS_REASON" \
-        "oldPid=${STATUS_BEFORE_SERVICE_PID:-0} newPid=${STATUS_AFTER_SERVICE_PID:-0}" \
-        "beforeBound=$STATUS_BEFORE_BOUND afterBound=$STATUS_AFTER_BOUND" \
-        "beforeBinding=$STATUS_BEFORE_BINDING afterBinding=$STATUS_AFTER_BINDING" \
-        "beforeCrashed=$STATUS_BEFORE_CRASHED afterCrashed=$STATUS_AFTER_CRASHED" \
-        "beforeConnectedAt=$STATUS_BEFORE_CONNECTED_AT afterConnectedAt=$STATUS_AFTER_CONNECTED_AT" \
-        "beforeHeartbeatAt=$STATUS_BEFORE_HEARTBEAT_AT afterHeartbeatAt=$STATUS_AFTER_HEARTBEAT_AT" \
-        "heartbeatAge=${observed_age}s rollback_attempted=$REBIND_ROLLBACK_ATTEMPTED" \
-        "rollback_succeeded=$REBIND_ROLLBACK_SUCCEEDED"
+    log_state "$recovery_action|$STATUS_REASON|$recover_count|$STATUS_ATTEMPT_ID"
 }

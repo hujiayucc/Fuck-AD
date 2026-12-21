@@ -29,10 +29,16 @@ object AutoSkipHealth {
         return File(context.applicationContext.noBackupFilesDir, HEALTH_FILE)
     }
 
+    const val DAEMON_FRESH_WINDOW_MS = 45_000L
+    fun freshWindow(context: Context): Long {
+        return if (AutoSkipDaemonManager.verifiedRunning(context))
+            DAEMON_FRESH_WINDOW_MS else HEARTBEAT_FRESH_WINDOW_MS
+    }
+
     fun hasFreshHeartbeat(
         context: Context,
         now: Long = System.currentTimeMillis(),
-        freshWindowMs: Long = HEARTBEAT_FRESH_WINDOW_MS
+        freshWindowMs: Long = freshWindow(context)
     ): Boolean {
         return hasFreshHeartbeat(read(context), now, freshWindowMs)
     }
@@ -43,7 +49,8 @@ object AutoSkipHealth {
         freshWindowMs: Long = HEARTBEAT_FRESH_WINDOW_MS
     ): Boolean {
         if (state?.serviceConnected != true || state.lastHeartbeatAt <= 0L) return false
-        val ageMs = now - state.lastHeartbeatAt
+        val ageMs = if (state.heartbeatElapsed >= 0L)
+            android.os.SystemClock.elapsedRealtime() - state.heartbeatElapsed else now - state.lastHeartbeatAt
         return ageMs in 0..freshWindowMs
     }
 
@@ -54,6 +61,7 @@ object AutoSkipHealth {
                 serviceConnected = true,
                 lastConnectedAt = now,
                 lastHeartbeatAt = now,
+                heartbeatElapsed = android.os.SystemClock.elapsedRealtime(),
                 engineGeneration = engineGeneration,
                 lastDisconnectReason = ""
             )
@@ -66,6 +74,7 @@ object AutoSkipHealth {
             state.copy(
                 serviceConnected = true,
                 lastHeartbeatAt = now,
+                heartbeatElapsed = android.os.SystemClock.elapsedRealtime(),
                 engineGeneration = engineGeneration
             )
         }
@@ -77,6 +86,7 @@ object AutoSkipHealth {
             state.copy(
                 serviceConnected = true,
                 lastHeartbeatAt = now,
+                heartbeatElapsed = android.os.SystemClock.elapsedRealtime(),
                 lastEventAt = now,
                 lastEventPackageName = packageName.ifBlank { state.lastEventPackageName },
                 engineGeneration = engineGeneration
@@ -96,6 +106,7 @@ object AutoSkipHealth {
             state.copy(
                 serviceConnected = true,
                 lastHeartbeatAt = now,
+                heartbeatElapsed = android.os.SystemClock.elapsedRealtime(),
                 lastEventAt = now,
                 lastRawEventType = eventType,
                 lastRawEventPackageName = eventPackageName,
@@ -113,6 +124,7 @@ object AutoSkipHealth {
             state.copy(
                 serviceConnected = true,
                 lastHeartbeatAt = now,
+                heartbeatElapsed = android.os.SystemClock.elapsedRealtime(),
                 lastEventPackageName = packageName,
                 lastTitlePackageName = packageName,
                 engineGeneration = engineGeneration
@@ -146,11 +158,8 @@ object AutoSkipHealth {
     }
 
     fun recordError(context: Context, stage: String, error: Throwable, engineGeneration: Int) {
-        val now = System.currentTimeMillis()
         update(context) { state ->
             state.copy(
-                serviceConnected = true,
-                lastHeartbeatAt = now,
                 engineGeneration = engineGeneration,
                 lastError = errorMessage(stage, error)
             )
@@ -186,7 +195,10 @@ object AutoSkipHealth {
         return runCatching {
             val file = stateFile(context)
             if (!AutoSkipAtomicFile.exists(file)) return null
-            AutoSkipHealthState.fromJson(JSONObject(AutoSkipAtomicFile.readText(file)))
+            val data = JSONObject(AutoSkipAtomicFile.readText(file))
+            val boot = AutoSkipDaemonManager.boot(context)
+            if (boot >= 0 && data.optInt("boot", -1) != boot) return null
+            AutoSkipHealthState.fromJson(data)
         }.getOrNull()
     }
 
@@ -214,7 +226,7 @@ object AutoSkipHealth {
                 }
                 pendingState = null
             }
-            val json = state.toJson().toString()
+            val json = state.toJson().put("boot", AutoSkipDaemonManager.boot(context)).toString()
             if (json != lastWrittenJson && writeState(context, json)) {
                 lastWrittenJson = json
             }
@@ -233,6 +245,7 @@ data class AutoSkipHealthState(
     val serviceConnected: Boolean = false,
     val lastConnectedAt: Long = 0L,
     val lastHeartbeatAt: Long = 0L,
+    val heartbeatElapsed: Long = -1L,
     val lastEventAt: Long = 0L,
     val lastEventPackageName: String = "",
     val lastRawEventType: Int = 0,
@@ -247,6 +260,7 @@ data class AutoSkipHealthState(
             put("serviceConnected", serviceConnected)
             put("lastConnectedAt", lastConnectedAt)
             put("lastHeartbeatAt", lastHeartbeatAt)
+            put("heartbeatElapsed", heartbeatElapsed)
             put("lastEventAt", lastEventAt)
             put("lastEventPackageName", lastEventPackageName)
             put("lastRawEventType", lastRawEventType)
@@ -264,6 +278,7 @@ data class AutoSkipHealthState(
                 serviceConnected = obj.optBoolean("serviceConnected", false),
                 lastConnectedAt = obj.optLong("lastConnectedAt", 0L),
                 lastHeartbeatAt = obj.optLong("lastHeartbeatAt", 0L),
+                heartbeatElapsed = obj.optLong("heartbeatElapsed", -1L),
                 lastEventAt = obj.optLong("lastEventAt", 0L),
                 lastEventPackageName = obj.optString("lastEventPackageName"),
                 lastRawEventType = obj.optInt("lastRawEventType", 0),

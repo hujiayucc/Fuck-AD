@@ -42,7 +42,6 @@ import com.hujiayucc.hook.R
 import com.hujiayucc.hook.author.R as AuthorR
 import com.hujiayucc.hook.author.access.AccountController
 import com.hujiayucc.hook.author.access.AccountHost
-import com.hujiayucc.hook.autoskip.AutoSkipAccessibilityService
 import com.hujiayucc.hook.autoskip.FeatureHub
 import com.hujiayucc.hook.data.Data.prefsBridge
 import com.hujiayucc.hook.databinding.ActivityMainBinding
@@ -376,9 +375,8 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AccountHost {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQUEST_AUTO_SKIP_POST_NOTIFICATIONS) {
             notificationPermissionRequestInProgress = false
-            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED && isAutoSkipAccessibilityServiceEnabled()) {
-                AutoSkipAccessibilityService.refreshRunningNotification(this)
-                scheduleAutoSkipNotificationRefresh()
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+                FeatureHub.requestNotificationRefresh(this)
             }
         }
         if (requestCode == REQUEST_MESSAGE_NOTIFICATIONS &&
@@ -463,13 +461,9 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AccountHost {
 
     private fun refreshAutoSkipNotificationIfNeeded() {
         if (!DeviceAccess.allowed) return
-        val accessibilityEnabled = isAutoSkipAccessibilityServiceEnabled()
-        if (!accessibilityEnabled && snapshot?.optBoolean("enabled") != true) return
-        if (!requestAutoSkipNotificationPermissionIfNeeded()) return
-        if (accessibilityEnabled) {
-            AutoSkipAccessibilityService.refreshRunningNotification(this)
-            scheduleAutoSkipNotificationRefresh()
-        }
+        FeatureHub.requestNotificationRefresh(this)
+        if (snapshot?.optBoolean("enabled") == true && snapshot?.optBoolean("serviceRequested") == true)
+            requestAutoSkipNotificationPermissionIfNeeded()
     }
 
     private fun requestAutoSkipNotificationPermissionIfNeeded(): Boolean {
@@ -484,18 +478,6 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AccountHost {
     private fun canPostAutoSkipNotification(): Boolean {
         return Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-    }
-
-    private fun scheduleAutoSkipNotificationRefresh() {
-        mainHandler.postDelayed({
-            if (isAutoSkipAccessibilityServiceEnabled() && canPostAutoSkipNotification()) {
-                AutoSkipAccessibilityService.refreshRunningNotification(this)
-            }
-        }, AUTO_SKIP_NOTIFICATION_REFRESH_DELAY_MS)
-    }
-
-    private fun isAutoSkipAccessibilityServiceEnabled(): Boolean {
-        return AutoSkipAccessibilityService.isRuntimeConnected(this)
     }
 
     private fun updateLanguageSelection(menu: Menu, languageTag: String) {
@@ -905,6 +887,5 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AccountHost {
         private const val LANGUAGE_PREF_KEY = "language"
         private const val REQUEST_AUTO_SKIP_POST_NOTIFICATIONS = 2603
         private const val REQUEST_MESSAGE_NOTIFICATIONS = 2604
-        private const val AUTO_SKIP_NOTIFICATION_REFRESH_DELAY_MS = 800L
     }
 }

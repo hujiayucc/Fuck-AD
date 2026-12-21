@@ -49,6 +49,13 @@ object AutoSkipSettings {
     fun setEnabled(context: Context, enabled: Boolean) {
         if (enabled && !DeviceAccess.allowed) return
         context.prefsBridge.edit { putBoolean(KEY_ENABLED, enabled) }
+        SkipPolicy.changed()
+        AutoSkipKeepAliveCoordinator.sync(context)
+        AutoSkipAccessibilityService.refreshConnectedNotification()
+        runCatching {
+            android.service.quicksettings.TileService.requestListeningState(context,
+                android.content.ComponentName(context, SkipTile::class.java))
+        }.onFailure { android.util.Log.w("AutoSkip", "Could not refresh the Quick Settings tile") }
     }
 
     fun useShizukuInput(context: Context): Boolean {
@@ -69,8 +76,10 @@ object AutoSkipSettings {
         context.prefsBridge.edit { putBoolean(KEY_USE_ROOT_INPUT, enabled) }
     }
 
+    fun serviceRequested(context: Context) = context.prefsBridge.getBoolean(KEY_SERVICE_KEEP_ALIVE, true)
+
     fun serviceKeepAliveEnabled(context: Context): Boolean {
-        val configured = context.prefsBridge.getBoolean(KEY_SERVICE_KEEP_ALIVE, true)
+        val configured = serviceRequested(context)
         return serviceKeepAliveCondition(configured, isBatteryUsageUnrestricted(context))
     }
 
@@ -90,9 +99,9 @@ object AutoSkipSettings {
         return context.prefsBridge.getBoolean(KEY_DAEMON_KEEP_ALIVE, false)
     }
 
-    fun setDaemonKeepAliveEnabled(context: Context, enabled: Boolean) {
-        if (enabled && !DeviceAccess.allowed) return
-        context.prefsBridge.edit { putBoolean(KEY_DAEMON_KEEP_ALIVE, enabled) }
+    internal fun setDaemonKeepAliveEnabled(context: Context, enabled: Boolean): Boolean {
+        if (enabled && !DeviceAccess.allowed) return false
+        return context.prefsBridge.edit().putBoolean(KEY_DAEMON_KEEP_ALIVE, enabled).commit()
     }
 
     fun daemonLastRepairAttemptAt(context: Context): Long {

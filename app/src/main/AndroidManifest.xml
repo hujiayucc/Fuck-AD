@@ -8,6 +8,7 @@
             android:name="android.permission.QUERY_ALL_PACKAGES"
             tools:ignore="QueryAllPackagesPermission"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
@@ -49,6 +50,12 @@
         <provider android:name=".autoskip.ModuleCountProvider" android:authorities="${applicationId}.counter"
                 android:exported="true" android:process=":autoskip" tools:ignore="ExportedContentProvider"/>
         <activity android:name=".autoskip.ControlCenterActivity" android:exported="false" android:process=":autoskip"/>
+        <receiver android:name=".autoskip.DaemonGrantReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
+        </receiver>
         <receiver android:name=".autoskip.SkipPauseReceiver" android:exported="false" android:process=":autoskip"/>
         <service android:name=".autoskip.SkipTile" android:process=":autoskip"
                 android:label="@string/auto_skip_rules" android:icon="@drawable/ic_auto_skip_notification"

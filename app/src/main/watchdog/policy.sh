@@ -4,18 +4,33 @@ elapsed_seconds() {
     printf '%s\n' "${uptime_value%%.*}"
 }
 
+read_boot_count() {
+    system_query settings get global boot_count 2>/dev/null
+}
+
+# Each file is an independent atomic publication. Reject stale or incomplete generations.
 daemon_authorized() {
-    json_bool "runAuthorized" "$CONFIG_FILE" || return 1
-    grant_start=$(json_int "authorizedAt" "$CONFIG_FILE" 0)
-    grant_end=$(json_int "authorizedUntil" "$CONFIG_FILE" 0)
-    grant_elapsed_end=$(json_int "elapsedUntil" "$CONFIG_FILE" 0)
+    if ! is_decimal "$WATCHDOG_BOOT"; then
+        WATCHDOG_BOOT=$(read_boot_count) || WATCHDOG_BOOT=-1
+        is_decimal "$WATCHDOG_BOOT" || { WATCHDOG_BOOT=-1; return 1; }
+    fi
+    policy_snapshot=$(cat "$CONFIG_FILE" 2>/dev/null) || return 1
+    grant_snapshot=$(cat "$GRANT_FILE" 2>/dev/null) || return 1
+    json_flag requested "$policy_snapshot" && json_flag active "$policy_snapshot" || return 1
+    json_flag verified "$policy_snapshot" || return 1
+    json_flag authorized "$grant_snapshot" || return 1
+    [ "$(snapshot_number schema "$grant_snapshot")" = "$STATUS_SCHEMA_VERSION" ] || return 1
+    [ "$(snapshot_number schema "$policy_snapshot")" = "$STATUS_SCHEMA_VERSION" ] || return 1
+    [ "$(snapshot_number revision "$policy_snapshot")" = "$SCRIPT_REVISION" ] || return 1
+    [ "$(snapshot_number boot "$grant_snapshot")" = "$WATCHDOG_BOOT" ] || return 1
+    grant_start=$(snapshot_number authorizedAt "$grant_snapshot") || return 1
+    grant_end=$(snapshot_number authorizedUntil "$grant_snapshot") || return 1
+    grant_elapsed_end=$(snapshot_number elapsedUntil "$grant_snapshot") || return 1
     grant_time=$(now_sec) || return 1
     grant_elapsed=$(elapsed_seconds) || return 1
-    # 先规范化再做有界减法，拒绝超出最长离线期的残留或损坏配置。
-    grant_start=$(decimal_normalize "$grant_start") || return 1
-    grant_end=$(decimal_normalize "$grant_end") || return 1
-    grant_elapsed_end=$(decimal_normalize "$grant_elapsed_end") || return 1
-    [ "${#grant_end}" -le 10 ] && [ "${#grant_elapsed_end}" -le 9 ] &&
+    pause_until=$(snapshot_number pauseUntil "$policy_snapshot") || return 1
+    [ "$pause_until" = 0 ] || decimal_ge "$grant_time" "$pause_until" || return 1
+    [ "${#grant_start}" -le 10 ] && [ "${#grant_end}" -le 10 ] && [ "${#grant_elapsed_end}" -le 9 ] &&
         is_positive_decimal "$grant_start" &&
         decimal_ge "$grant_time" "$grant_start" &&
         decimal_gt "$grant_end" "$grant_time" &&
@@ -33,38 +48,48 @@ plan_check() {
         return
     fi
     if ! daemon_authorized; then
+        previously_active=false
         next_check_seconds=$DISABLED_CHECK_SECONDS
         check_action=disabled
         return
     fi
 
+    if [ "$previously_active" = false ]; then ready_at=$(now_sec); fi
+    previously_active=true
+    if [ -e "$PENDING_FILE" ]; then
+        check_action=interrupted
+        return
+    fi
     refresh_recovery_window "$(now_sec)"
-    if ! select_recovery_mode; then
+    check_action=unknown
+    stopped=$(package_stop_state) || return
+    if [ "$stopped" = true ]; then
         check_action=disabled_by_user
         return
     fi
-    observe_service
+    configured_services=$(read_enabled_services) || return
+    master=$(read_accessibility_enabled) || return
+    if [ "$master" != 1 ] && service_list_contains "$configured_services"; then
+        check_action=manual_check
+        return
+    fi
+    if ! service_list_contains "$configured_services"; then
+        check_action=disabled_by_user
+        return
+    fi
+    recovery_mode=rebind
+    service_enabled_status=true
+    observe_service || return
     decide_recovery
 }
 
-select_recovery_mode() {
-    if service_enabled; then
-        recovery_mode="rebind"
-        service_enabled_status=true
-    elif package_stop_restore_candidate; then
-        recovery_mode="restore_stopped_package"
-        service_enabled_status=false
-    else
-        return 1
-    fi
-}
-
-# 两条路径共用每小时上限。只有普通重绑需要等待启动宽限和退避。
 decide_recovery() {
     if observed_service_healthy; then
         check_action=healthy
     elif [ "$recovery_mode" = "rebind" ] &&
         [ $((observed_current_sec - ready_at)) -lt "$STARTUP_GRACE_SECONDS" ]; then
+        check_action=startup_grace
+    elif [ "$observed_binding" = true ]; then
         check_action=startup_grace
     elif [ "$recovery_mode" = "rebind" ] && in_recovery_backoff; then
         check_action=recovery_backoff

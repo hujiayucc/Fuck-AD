@@ -32,14 +32,18 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.SearchView
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
+import androidx.core.view.isVisible
+import com.hujiayucc.hook.ui.dashboard.dp
+import com.hujiayucc.hook.ui.dashboard.metrics
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.hujiayucc.hook.R
 import com.hujiayucc.hook.data.Data.prefsBridge
 import com.hujiayucc.hook.autoskip.AutoSkipAccessibilityService
 import com.hujiayucc.hook.autoskip.AutoSkipAppMode
-import com.hujiayucc.hook.autoskip.AutoSkipDaemonManager
-import com.hujiayucc.hook.autoskip.AutoSkipHealth
+import com.hujiayucc.hook.autoskip.AutoSkipKeepAliveCoordinator
+import com.hujiayucc.hook.autoskip.DaemonDiagnostics
+import com.hujiayucc.hook.ui.dashboard.dashboardButton
 import com.hujiayucc.hook.autoskip.FeatureHub
 import com.hujiayucc.hook.autoskip.AutoSkipRule
 import com.hujiayucc.hook.autoskip.AutoSkipRuleRepository
@@ -48,7 +52,7 @@ import com.hujiayucc.hook.autoskip.AutoSkipRuleSourceConfig
 import com.hujiayucc.hook.autoskip.AutoSkipRuleStats
 import com.hujiayucc.hook.autoskip.AutoSkipSettings
 import com.hujiayucc.hook.autoskip.AutoSkipUpdateResult
-import com.hujiayucc.hook.autoskip.shouldAutoRepairDaemon
+import com.hujiayucc.hook.autoskip.shouldPromptDaemonRepair
 import com.hujiayucc.hook.utils.PrivilegedPermissionGrantor
 import com.hujiayucc.hook.databinding.ActivityAutoSkipRulesBinding
 import com.hujiayucc.hook.databinding.DialogAutoSkipRuleEditorBinding
@@ -62,11 +66,9 @@ import io.reactivex.rxjava3.disposables.CompositeDisposable
 import io.reactivex.rxjava3.disposables.Disposable
 import io.reactivex.rxjava3.disposables.SerialDisposable
 import io.reactivex.rxjava3.schedulers.Schedulers
-import rikka.shizuku.Shizuku
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 
 class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
     private lateinit var binding: ActivityAutoSkipRulesBinding
@@ -80,12 +82,14 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
     private lateinit var boundPreferences: SharedPreferences
     private var filter = RuleFilter.ALL
     private var searchQuery = ""
-    private var autoEnableAccessibilityInProgress = false
     private var notificationPermissionRequestInProgress = false
     private var refreshingSwitches = false
     private var keepAliveSwitchUpdateInProgress = false
     private var serviceKeepAliveRequestPending = false
-    private var daemonRepairInProgress = false
+    private val statusTask = SerialDisposable()
+    private var operationRequested: Boolean? = null
+    private var reviewMarker: String? = null
+    private val statusTick = Runnable { refreshKeepAliveStatus() }
     private var refreshRulesRequestId = 0
     private var filterRulesRequestId = 0
     private var allRules: List<AutoSkipRule> = emptyList()
@@ -93,20 +97,6 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
     private var ruleStats: AutoSkipRuleStats? = null
     private var reloadRulesDisposable: Disposable? = null
     private var filterRulesDisposable: Disposable? = null
-    private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
-        if (requestCode == PrivilegedPermissionGrantor.SHIZUKU_PERMISSION_REQUEST_CODE && autoEnableAccessibilityInProgress) {
-            runOnUiThread {
-                if (grantResult == PackageManager.PERMISSION_GRANTED) {
-                    runAutoEnableAccessibilityService()
-                } else {
-                    autoEnableAccessibilityInProgress = false
-                    Toast.makeText(this, R.string.auto_skip_auto_enable_accessibility_failed, Toast.LENGTH_LONG).show()
-                    refreshRules()
-                }
-            }
-        }
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityAutoSkipRulesBinding.inflate(layoutInflater)
@@ -125,7 +115,13 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
         binding.ruleList.layoutManager = LinearLayoutManager(this)
         binding.ruleList.itemAnimator = null
         binding.ruleList.adapter = adapter
-        runCatching { Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
+        setAdvancedExpanded(savedInstanceState?.getBoolean("advanced") ?: intent.getBooleanExtra("advanced", false))
+        binding.advancedButton.setOnClickListener {
+            setAdvancedExpanded(!binding.advancedOptions.isVisible)
+            refreshKeepAliveStatus()
+        }
+        disposables.add(statusTask)
+        setupDaemonActions()
         setupSwitches()
         setupFilters()
         observeAccess {
@@ -140,6 +136,19 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
                 refreshAuthorizedServices()
             }
         }
+    }
+
+    private fun setAdvancedExpanded(expanded: Boolean) {
+        binding.advancedOptions.isVisible = expanded
+        binding.advancedArrow.rotation = if (expanded) 90f else 0f
+        binding.advancedButton.stateDescription = getString(
+            if (expanded) R.string.rule_adv_open else R.string.rule_adv_closed
+        )
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("advanced", binding.advancedOptions.isVisible)
+        super.onSaveInstanceState(outState)
     }
 
     private val restrictedItems = setOf(
@@ -235,12 +244,9 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
 
     override fun onResume() {
         super.onResume()
-        if (serviceKeepAliveRequestPending && DeviceAccess.allowed) {
+        if (serviceKeepAliveRequestPending) {
             serviceKeepAliveRequestPending = false
-            AutoSkipSettings.setServiceKeepAliveEnabled(
-                this,
-                AutoSkipSettings.isBatteryUsageUnrestricted(this)
-            )
+            if (DeviceAccess.allowed && AutoSkipSettings.serviceKeepAliveEnabled(this)) requestNotificationPermissionIfNeeded()
         }
         refreshServiceKeepAliveSwitch()
         refreshAppModeSelection()
@@ -250,35 +256,19 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
     }
 
     private fun refreshAuthorizedServices() {
-        val autoSkipEnabled = AutoSkipSettings.isEnabled(this)
-        val accessibilityConfigured = isAccessibilityServiceConfigured()
-        val accessibilityRunning = isAccessibilityServiceRunning()
-        val canShowNotification = if (autoSkipEnabled || accessibilityConfigured) {
-            requestNotificationPermissionIfNeeded()
-        } else {
-            false
-        }
-        if (autoSkipEnabled && !accessibilityRunning) {
-            autoEnableAccessibilityServiceIfNeeded()
-        }
-        if (accessibilityRunning && canShowNotification) {
-            AutoSkipAccessibilityService.refreshRunningNotification(this)
-        }
-        repairDaemonIfStatusMissing()
+        AutoSkipAccessibilityService.refreshConnectedNotification()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQUEST_POST_NOTIFICATIONS) {
             notificationPermissionRequestInProgress = false
-            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED && isAccessibilityServiceRunning()) {
-                AutoSkipAccessibilityService.refreshRunningNotification(this)
-            }
+            AutoSkipAccessibilityService.refreshConnectedNotification()
+            refreshKeepAliveStatus()
         }
     }
 
     override fun onDestroy() {
-        runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
         disposables.clear()
         importDialogs.toList().forEach { it.dismiss() }
         importDialogs.clear()
@@ -302,7 +292,7 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
             binding.autoSkipSwitch.isChecked = AutoSkipSettings.isEnabled(this)
             binding.shizukuSwitch.isChecked = AutoSkipSettings.useShizukuInput(this)
             binding.rootSwitch.isChecked = AutoSkipSettings.useRootInput(this)
-            binding.serviceKeepAliveSwitch.isChecked = AutoSkipSettings.serviceKeepAliveEnabled(this)
+            binding.serviceKeepAliveSwitch.isChecked = AutoSkipSettings.serviceRequested(this)
             binding.daemonKeepAliveSwitch.isChecked = AutoSkipSettings.daemonKeepAliveEnabled(this)
         } finally {
             refreshingSwitches = false
@@ -340,10 +330,8 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
                 return@setOnCheckedChangeListener
             }
             AutoSkipSettings.setEnabled(this, isChecked)
-            if (isChecked) {
-                requestNotificationPermissionIfNeeded()
-                autoEnableAccessibilityServiceIfNeeded()
-            }
+            if (isChecked) FeatureHub.guideAccessibility(this)
+            refreshKeepAliveStatus()
             refreshRules()
         }
         binding.shizukuSwitch.setOnCheckedChangeListener { _, isChecked ->
@@ -370,13 +358,14 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
                 return@setOnCheckedChangeListener
             }
             if (isChecked && !AutoSkipSettings.isBatteryUsageUnrestricted(this)) {
-                AutoSkipSettings.setServiceKeepAliveEnabled(this, false)
+                AutoSkipSettings.setServiceKeepAliveEnabled(this, true)
                 refreshServiceKeepAliveSwitch()
+                AutoSkipAccessibilityService.refreshConnectedNotification()
                 requestUnrestrictedBatteryUsage()
                 return@setOnCheckedChangeListener
             }
+            if (isChecked) requestNotificationPermissionIfNeeded()
             AutoSkipSettings.setServiceKeepAliveEnabled(this, isChecked)
-            AutoSkipDaemonManager.writeConfig(this)
             AutoSkipAccessibilityService.refreshRunningNotification(this)
             refreshKeepAliveStatus()
         }
@@ -386,7 +375,10 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
                 refreshSwitches()
                 return@setOnCheckedChangeListener
             }
-            setDaemonKeepAliveEnabled(isChecked)
+            if (isChecked) {
+                refreshSwitches()
+                confirmDaemonInstall()
+            } else runDaemonOperation(false)
         }
         refreshKeepAliveStatus()
     }
@@ -407,7 +399,7 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
 
     private fun refreshServiceKeepAliveSwitch() {
         keepAliveSwitchUpdateInProgress = true
-        binding.serviceKeepAliveSwitch.isChecked = AutoSkipSettings.serviceKeepAliveEnabled(this)
+        binding.serviceKeepAliveSwitch.isChecked = AutoSkipSettings.serviceRequested(this)
         keepAliveSwitchUpdateInProgress = false
     }
 
@@ -425,146 +417,125 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
         }
     }
 
-    private fun setDaemonKeepAliveEnabled(enabled: Boolean) {
-        binding.daemonKeepAliveSwitch.isEnabled = false
-        disposables.add(
-            Observable.fromCallable {
-                AutoSkipSettings.setDaemonKeepAliveEnabled(this, enabled)
-                val result = if (enabled) {
-                    AutoSkipDaemonManager.installOrUpdate(this)
-                } else {
-                    AutoSkipDaemonManager.stopAndUninstall(this)
-                }
-                if (enabled && !result.success) {
-                    AutoSkipSettings.setDaemonKeepAliveEnabled(this, false)
-                    AutoSkipDaemonManager.writeConfig(this)
-                }
-                result
-            }
-                .subscribeOn(Schedulers.io())
-                .observeOn(AndroidSchedulers.mainThread())
-                .subscribe({ result ->
-                    AutoSkipAccessibilityService.refreshRunningNotification(this)
-                    binding.daemonKeepAliveSwitch.isEnabled = true
-                    keepAliveSwitchUpdateInProgress = true
-                    binding.daemonKeepAliveSwitch.isChecked = AutoSkipSettings.daemonKeepAliveEnabled(this)
-                    keepAliveSwitchUpdateInProgress = false
-                    Toast.makeText(
-                        this,
-                        getString(
-                            if (result.success) R.string.auto_skip_daemon_operation_success else R.string.auto_skip_daemon_operation_failed,
-                            result.message
-                        ),
-                        Toast.LENGTH_LONG
-                    ).show()
-                    refreshKeepAliveStatus()
-                    binding.keepAliveStatusText.postDelayed({ refreshKeepAliveStatus() }, 1_500L)
-                }, { error ->
-                    AutoSkipSettings.setDaemonKeepAliveEnabled(this, false)
-                    AutoSkipDaemonManager.writeConfig(this)
-                    AutoSkipAccessibilityService.refreshRunningNotification(this)
-                    binding.daemonKeepAliveSwitch.isEnabled = true
-                    keepAliveSwitchUpdateInProgress = true
-                    binding.daemonKeepAliveSwitch.isChecked = false
-                    keepAliveSwitchUpdateInProgress = false
-                    Toast.makeText(this, error.message ?: getString(R.string.auto_skip_daemon_operation_failed, "unknown"), Toast.LENGTH_LONG).show()
-                    refreshKeepAliveStatus()
-                })
-        )
+    private fun setupDaemonActions() {
+        val row = binding.daemonActions
+        val stacked = resources.configuration.run { screenWidthDp < 360 || fontScale > 1.2f }
+        if (stacked) row.orientation = android.widget.LinearLayout.VERTICAL
+        fun button(label: Int, icon: Int, click: () -> Unit) {
+            val params = if (stacked) android.widget.LinearLayout.LayoutParams(-1, -2)
+                else android.widget.LinearLayout.LayoutParams(0, -2, 1f)
+            if (!stacked && row.childCount > 0) params.marginStart = dp(6)
+            row.addView(dashboardButton(getString(label), icon, onClick = click), params)
+        }
+        button(R.string.watch_inspect, R.drawable.dashboard_ic_refresh) {
+            AutoSkipAccessibilityService.refreshConnectedNotification(retryFailed = true)
+            refreshKeepAliveStatus()
+        }
+        button(R.string.watch_logs, R.drawable.dashboard_ic_logs) { FeatureHub.openDaemonLogs(this) }
+        button(R.string.watch_repair, R.drawable.dashboard_ic_settings) {
+            val marker = reviewMarker
+            if (marker != null) reviewInterruption(marker)
+            else if (AutoSkipSettings.daemonKeepAliveEnabled(this)) confirmDaemonInstall()
+            else runDaemonOperation(false)
+        }
+        row.getChildAt(2).isVisible = false
     }
 
-    private fun repairDaemonIfStatusMissing() {
-        if (!DeviceAccess.allowed || daemonRepairInProgress) return
-        val now = System.currentTimeMillis()
-        val status = AutoSkipDaemonManager.readStatus(this)
-        val shouldRepair = shouldAutoRepairDaemon(
-            daemonEnabled = AutoSkipSettings.daemonKeepAliveEnabled(this),
-            statusLastCheckAt = status?.lastCheckAt,
-            lastRepairAttemptAt = AutoSkipSettings.daemonLastRepairAttemptAt(this),
-            now = now,
-            statusSchemaVersion = status?.schemaVersion
-        )
-        if (!shouldRepair) return
-        AutoSkipSettings.setDaemonLastRepairAttemptAt(this, now)
-        daemonRepairInProgress = true
-        disposables.add(
-            Observable.fromCallable { AutoSkipDaemonManager.installOrUpdate(this) }
-                .subscribeOn(Schedulers.io())
-                .observeOn(AndroidSchedulers.mainThread())
-                .subscribe({ result ->
-                    daemonRepairInProgress = false
-                    if (!result.success) {
-                        Toast.makeText(
-                            this,
-                            getString(R.string.auto_skip_daemon_operation_failed, result.message),
-                            Toast.LENGTH_LONG
-                        ).show()
-                    }
-                    refreshKeepAliveStatus()
-                    binding.keepAliveStatusText.postDelayed({ refreshKeepAliveStatus() }, 1_500L)
-                }, { error ->
-                    daemonRepairInProgress = false
-                    Toast.makeText(this, error.message ?: getString(R.string.auto_skip_daemon_operation_failed, "unknown"), Toast.LENGTH_LONG).show()
-                    refreshKeepAliveStatus()
-                })
-        )
+    private fun reviewInterruption(marker: String) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.watch_interrupted)
+            .setMessage(R.string.watch_review_message)
+            .setNeutralButton(R.string.auto_skip_open_accessibility_settings) { _, _ ->
+                runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.watch_ack) { _, _ ->
+                val app = applicationContext
+                disposables.add(Single.fromCallable { DaemonDiagnostics.acknowledge(app, marker) }
+                    .subscribeOn(Schedulers.io()).observeOn(AndroidSchedulers.mainThread())
+                    .subscribe({ cleared ->
+                        if (!cleared) Toast.makeText(this, R.string.watch_locked, Toast.LENGTH_LONG).show()
+                        refreshKeepAliveStatus()
+                    }, { refreshKeepAliveStatus() }))
+            }.show()
+    }
+
+    private fun confirmDaemonInstall() {
+        reviewMarker?.let { reviewInterruption(it); return }
+        if (!AccessUi.require(this)) return
+        if (!com.hujiayucc.hook.autoskip.AutoSkipDaemonManager.primaryUser()) {
+            Toast.makeText(this, R.string.watch_unsupported, Toast.LENGTH_LONG).show()
+            return
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.watch_title)
+            .setMessage(R.string.watch_confirm)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(android.R.string.ok) { _, _ -> runDaemonOperation(true) }
+            .show()
+    }
+
+    private fun runDaemonOperation(enabled: Boolean) {
+        if (enabled && !AccessUi.require(this)) return
+        operationRequested = enabled
+        AutoSkipKeepAliveCoordinator.request(this, enabled)
+        refreshKeepAliveStatus()
+    }
+
+    override fun onStop() {
+        if (::binding.isInitialized) binding.keepAliveStatusText.removeCallbacks(statusTick)
+        statusTask.set(null)
+        super.onStop()
     }
 
     private fun refreshKeepAliveStatus() {
-        if (!DeviceAccess.allowed) {
-            binding.keepAliveStatusText.setText(AuthorR.string.access_inactive)
-            return
-        }
-        val health = AutoSkipHealth.read(this)
-        val heartbeat = health?.lastHeartbeatAt?.takeIf { it > 0L }?.let { time ->
-            SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(time))
-        } ?: getString(R.string.auto_skip_never_updated)
-        val lastError = health?.lastError?.takeIf { it.isNotBlank() } ?: "-"
-        val serviceState = if (AutoSkipSettings.serviceKeepAliveEnabled(this)) {
-            getString(R.string.auto_skip_source_state_on)
-        } else {
-            getString(R.string.auto_skip_source_state_off)
-        }
-        val daemonEnabled = AutoSkipSettings.daemonKeepAliveEnabled(this)
-        val daemonState = if (daemonEnabled) {
-            getString(R.string.auto_skip_source_state_on)
-        } else {
-            getString(R.string.auto_skip_source_state_off)
-        }
-        val keepAliveStatus = if (daemonEnabled) {
-            val daemonStatus = AutoSkipDaemonManager.readStatus(this)?.let { status ->
-                val lastCheck = status.lastCheckAt.takeIf { it > 0L }?.let { time ->
-                    SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(time))
-                } ?: getString(R.string.auto_skip_never_updated)
-                getString(
-                    R.string.auto_skip_daemon_runtime_status,
-                    status.processName.ifBlank { "fkad-daemon" },
-                    status.pid,
-                    if (status.connected) getString(R.string.auto_skip_source_state_on) else getString(R.string.auto_skip_source_state_off),
-                    if (status.heartbeatAgeSeconds >= 0L) "${status.heartbeatAgeSeconds}s" else "-",
-                    status.recoverCount,
-                    lastCheck,
-                    status.lastAction.ifBlank { "-" }
-                )
-            } ?: getString(R.string.auto_skip_never_updated)
-            getString(
-                R.string.auto_skip_keep_alive_status,
-                serviceState,
-                daemonState,
-                heartbeat,
-                lastError,
-                daemonStatus
-            )
-        } else {
-            getString(
-                R.string.auto_skip_keep_alive_status_no_daemon_status,
-                serviceState,
-                daemonState,
-                heartbeat,
-                lastError
-            )
-        }
-        binding.keepAliveStatusText.text = keepAliveStatus
+        val app = applicationContext
+        val text = binding.keepAliveStatusText
+        text.removeCallbacks(statusTick)
+        statusTask.set(Single.fromCallable { DaemonDiagnostics.read(app) }
+            .subscribeOn(Schedulers.io())
+            .observeOn(AndroidSchedulers.mainThread())
+            .subscribe({ report ->
+                val busy = AutoSkipKeepAliveCoordinator.busy
+                if (!busy) operationRequested = null
+                val enabled = operationRequested ?: AutoSkipSettings.daemonKeepAliveEnabled(this)
+                refreshingSwitches = true
+                binding.daemonKeepAliveSwitch.isChecked = enabled
+                refreshingSwitches = false
+                text.text = if (busy) getString(R.string.watch_busy) else report.details
+                val repair = binding.daemonActions.getChildAt(2) as android.widget.TextView
+                reviewMarker = report.marker
+                repair.isVisible = !busy && report.label != R.string.watch_rebind &&
+                    (enabled || report.cleanup || report.marker != null || report.label == R.string.watch_failed)
+                repair.setText(when {
+                    report.marker != null -> R.string.watch_review
+                    enabled -> R.string.watch_repair
+                    else -> R.string.watch_cleanup
+                })
+                updateAccessibilityStatus(isAccessibilityServiceRunning(), isAccessibilityServiceConfigured())
+                text.setOnClickListener(when (report.serviceAlert ?: report.label) {
+                    R.string.watch_unbound, R.string.watch_manual -> View.OnClickListener {
+                        runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                    }
+                    R.string.watch_battery -> View.OnClickListener { requestUnrestrictedBatteryUsage() }
+                    R.string.watch_notifications -> View.OnClickListener {
+                        runCatching { startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)) }
+                    }
+                    else -> null
+                })
+                val now = System.currentTimeMillis()
+                text.isClickable = text.hasOnClickListeners()
+                if (!busy && binding.advancedOptions.isVisible && DeviceAccess.allowed &&
+                    report.label in setOf(R.string.watch_upgrade, R.string.watch_stale) &&
+                    shouldPromptDaemonRepair(enabled, null, AutoSkipSettings.daemonLastRepairAttemptAt(this), now)) {
+                    AutoSkipSettings.setDaemonLastRepairAttemptAt(this, now)
+                    Toast.makeText(this, R.string.watch_prompt, Toast.LENGTH_LONG).show()
+                }
+                if (busy || binding.advancedOptions.isVisible) {
+                    text.postDelayed(statusTick, if (busy) 500L else 20_000L)
+                }
+            }, { text.setText(R.string.watch_unknown) }))
     }
 
     private fun setupFilters() {
@@ -620,7 +591,9 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
             .observeOn(AndroidSchedulers.mainThread())
             .subscribe({ visibleRules ->
                 if (requestId != filterRulesRequestId) return@subscribe
-                adapter.updateData(visibleRules)
+                adapter.updateData(visibleRules) {
+                    if (requestId == filterRulesRequestId) binding.emptyRules.isVisible = visibleRules.isEmpty()
+                }
             }, { error ->
                 if (requestId != filterRulesRequestId) return@subscribe
                 Toast.makeText(this, error.message ?: getString(R.string.data_load_failed, ""), Toast.LENGTH_LONG).show()
@@ -630,35 +603,23 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
     }
 
     private fun updateAccessibilityStatusAndStats(stats: AutoSkipRuleStats) {
-        val accessibilityConfigured = isAccessibilityServiceConfigured()
-        val accessibilityRunning = isAccessibilityServiceRunning()
-        val accessibilityStateText = when {
-            !DeviceAccess.allowed -> getString(AuthorR.string.access_read_only)
-            accessibilityRunning -> getString(R.string.is_active)
-            accessibilityConfigured -> getString(R.string.auto_skip_accessibility_status_reconnecting)
-            else -> getString(R.string.not_active)
-        }
-        updateAccessibilityStatus(accessibilityRunning, accessibilityConfigured)
-        updateStatsText(stats, accessibilityStateText)
-    }
-
-    private fun updateStatsText(stats: AutoSkipRuleStats, accessibilityStateText: String) {
+        updateAccessibilityStatus(isAccessibilityServiceRunning(), isAccessibilityServiceConfigured())
+        binding.ruleMetrics.removeAllViews()
+        binding.ruleMetrics.metrics(
+            R.string.overview_rule_total to stats.total,
+            R.string.auto_skip_source_state_enabled to stats.enabled,
+            R.string.rule_count_sources to stats.sourceCount
+        )
         val lastUpdate = if (stats.lastUpdateTime > 0L) {
             SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(stats.lastUpdateTime))
-        } else {
-            getString(R.string.auto_skip_never_updated)
-        }
-        binding.statsText.text = getString(
-            R.string.auto_skip_stats,
-            stats.total,
-            stats.enabled,
-            stats.builtin,
-            stats.subscription,
-            stats.local,
-            stats.sourceCount,
-            lastUpdate,
-            accessibilityStateText
-        )
+        } else null
+        binding.statsText.text = lastUpdate?.let { getString(R.string.rule_updated, it) }
+            ?: getString(R.string.auto_skip_never_updated)
+        fun count(label: Int, value: Int) = getString(R.string.rule_count_label, getString(label), value)
+        binding.filterBuiltin.text = count(R.string.auto_skip_filter_builtin, stats.builtin)
+        binding.filterSubscription.text = count(R.string.auto_skip_filter_subscription, stats.subscription)
+        binding.filterLocal.text = count(R.string.auto_skip_filter_local, stats.local)
+        binding.filterDisabled.text = count(R.string.auto_skip_filter_disabled, stats.total - stats.enabled)
     }
 
     private fun isAccessibilityServiceConfigured(): Boolean {
@@ -673,12 +634,20 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
     private fun updateAccessibilityStatus(running: Boolean, configured: Boolean) {
         val textRes = when {
             !DeviceAccess.allowed -> AuthorR.string.access_read_only
-            running -> R.string.auto_skip_accessibility_status_on
+            !AutoSkipSettings.isEnabled(this) -> R.string.watch_inactive
+            com.hujiayucc.hook.autoskip.SkipPolicy.paused(this) -> R.string.watch_paused
+            running && configured -> R.string.auto_skip_accessibility_status_on
             configured -> R.string.auto_skip_accessibility_status_reconnecting
             else -> R.string.auto_skip_accessibility_status_off
         }
         binding.accessibilityStatusChip.setText(textRes)
-        binding.accessibilityStatusChip.setChipIconResource(if (running) R.drawable.ic_success else R.drawable.ic_warn)
+        val active = DeviceAccess.allowed && running && configured
+        val ink = getColor(if (active) R.color.dashboard_success else R.color.dashboard_warning)
+        val icon = getDrawable(if (active) R.drawable.ic_success else R.drawable.ic_warn)?.mutate()
+        icon?.setTint(ink)
+        icon?.setBounds(0, 0, dp(20), dp(20))
+        binding.accessibilityStatusChip.setCompoundDrawablesRelative(icon, null, null, null)
+        binding.accessibilityStatusChip.setTextColor(ink)
     }
 
     private fun requestNotificationPermissionIfNeeded(): Boolean {
@@ -694,68 +663,6 @@ class AutoSkipRulesActivity : BaseActivity<ActivityAutoSkipRulesBinding>() {
     private fun canPostNotifications(): Boolean {
         return Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-    }
-
-    private fun autoEnableAccessibilityServiceIfNeeded() {
-        if (!DeviceAccess.allowed) return
-        if (isAccessibilityServiceRunning() || autoEnableAccessibilityInProgress) return
-        autoEnableAccessibilityInProgress = true
-        if (PrivilegedPermissionGrantor.requestShizukuPermissionIfNeeded()) {
-            Toast.makeText(this, R.string.auto_skip_auto_enable_accessibility_waiting, Toast.LENGTH_LONG).show()
-            return
-        }
-        runAutoEnableAccessibilityService()
-    }
-
-    private fun runAutoEnableAccessibilityService() {
-        if (!DeviceAccess.allowed) {
-            autoEnableAccessibilityInProgress = false
-            return
-        }
-        disposables.add(
-            Observable.fromCallable {
-                PrivilegedPermissionGrantor.ensureAccessibilityServiceEnabled(this, AutoSkipAccessibilityService::class.java)
-            }
-                .subscribeOn(Schedulers.io())
-                .observeOn(AndroidSchedulers.mainThread())
-                .subscribe({ result ->
-                    autoEnableAccessibilityInProgress = false
-                    when (result) {
-                        PrivilegedPermissionGrantor.GrantResult.GRANTED -> {
-                            Toast.makeText(this, R.string.auto_skip_auto_enable_accessibility_success, Toast.LENGTH_SHORT).show()
-                            scheduleAccessibilityStatusRefresh()
-                        }
-                        PrivilegedPermissionGrantor.GrantResult.WAITING_FOR_SHIZUKU -> {
-                            Toast.makeText(this, R.string.auto_skip_auto_enable_accessibility_waiting, Toast.LENGTH_LONG).show()
-                        }
-                        PrivilegedPermissionGrantor.GrantResult.WAITING_FOR_SETTINGS_LOCK -> {
-                            Toast.makeText(this, R.string.auto_skip_auto_enable_accessibility_settings_busy, Toast.LENGTH_LONG).show()
-                            scheduleAccessibilityStatusRefresh()
-                        }
-                        PrivilegedPermissionGrantor.GrantResult.FAILED -> {
-                            Toast.makeText(this, R.string.auto_skip_auto_enable_accessibility_failed, Toast.LENGTH_LONG).show()
-                        }
-                    }
-                    refreshRules()
-                }, {
-                    autoEnableAccessibilityInProgress = false
-                    Toast.makeText(this, R.string.auto_skip_auto_enable_accessibility_failed, Toast.LENGTH_LONG).show()
-                    refreshRules()
-                })
-        )
-    }
-
-    private fun scheduleAccessibilityStatusRefresh() {
-        disposables.add(
-            Observable.timer(800L, TimeUnit.MILLISECONDS)
-                .observeOn(AndroidSchedulers.mainThread())
-                .subscribe {
-                    if (isAccessibilityServiceRunning() && canPostNotifications()) {
-                        AutoSkipAccessibilityService.refreshRunningNotification(this)
-                    }
-                    refreshRules()
-                }
-        )
     }
 
     private fun expectedAccessibilityServiceName(): String {

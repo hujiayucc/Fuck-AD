@@ -20,7 +20,9 @@ now_sec() { echo 1700000000; }
 elapsed_seconds() { echo 1000; }
 now_ms() { echo 1700000000000; }
 service_enabled() { [ "$configured" = true ]; }
-package_stop_restore_candidate() { [ "$stopped" = true ]; }
+package_stop_state() { echo "$stopped"; }
+read_enabled_services() { if [ "$configured" = true ]; then echo "$SERVICE_COMPONENT_SHORT"; fi; }
+read_accessibility_enabled() { echo 1; }
 observe_service() {
     observed_current_sec=1700000000
     observed_service_pid=123
@@ -58,11 +60,6 @@ rebind_service() {
     echo rebind
     return "$rebind_result"
 }
-restore_service_after_package_stop() {
-    [ "$SETTINGS_LOCK_HELD" = true ] || exit 91
-    echo 'restore stopped package'
-    configured=true
-}
 wait_for_service_rebind() {
     [ "$SETTINGS_LOCK_HELD" = true ] || exit 91
     [ "$*" = "1700000000000 1699999800000 1699999920000 123" ] || exit 96
@@ -81,7 +78,8 @@ sleep() { exit 92; }
 if [ "$1" != missing-config ]; then
     enabled=true
     [ "$1" != daemon-disabled ] || enabled=false
-    printf '{"enabled":false,"runAuthorized":%s,"authorizedAt":1699999000,"authorizedUntil":1700003600,"elapsedUntil":4600}\n' "$enabled" > "$CONFIG_FILE"
+    printf '{"requested":true,"active":true,"verified":true,"schema":7,"revision":1,"pauseUntil":0}\n' > "$CONFIG_FILE"
+    printf '{"schema":7,"boot":7,"authorized":%s,"authorizedAt":1699999000,"authorizedUntil":1700003600,"elapsedUntil":4600}\n' "$enabled" > "$GRANT_FILE"
 fi
 
 revoke_after_lock=false
@@ -91,8 +89,8 @@ case "$1" in
     expired) now_sec() { echo 1700003600; } ;;
     clock-rollback) now_sec() { echo 1699998900; } ;;
     elapsed-expired) elapsed_seconds() { echo 4600; } ;;
-    excessive-grant) sed 's/1700003600/1700604801/' "$CONFIG_FILE" > new && mv new "$CONFIG_FILE" ;;
-    excessive-elapsed) sed 's/4600/605801/' "$CONFIG_FILE" > new && mv new "$CONFIG_FILE" ;;
+    excessive-grant) sed 's/1700003600/1700604801/' "$GRANT_FILE" > new && mv new "$GRANT_FILE" ;;
+    excessive-elapsed) sed 's/4600/605801/' "$GRANT_FILE" > new && mv new "$GRANT_FILE" ;;
     revoke-under-lock) revoke_after_lock=true ;;
     service-disabled) configured=false ;;
     startup-grace) ready_at=1699999990 ;;
@@ -108,11 +106,13 @@ case "$1" in
         REBIND_ROLLBACK_CONFLICT=true
         ;;
     lock-busy) rebind_result=4 ;;
-    stopped-package|stopped-package-limited)
-        configured=false
-        stopped=true
-        [ "$1" != stopped-package-limited ] || recover_count=3
-        ;;
+    stopped-package) stopped=true ;;
+    reboot) WATCHDOG_BOOT=8 ;;
+    boot-unknown) WATCHDOG_BOOT=-1 ;;
+    unknown) package_stop_state() { return 1; } ;;
+    interrupted) : > "$PENDING_FILE" ;;
+    paused) sed 's/"pauseUntil":0/"pauseUntil":1700000060/' "$CONFIG_FILE" > new && mv new "$CONFIG_FILE" ;;
+    inactive) sed 's/"active":true/"active":false/' "$CONFIG_FILE" > new && mv new "$CONFIG_FILE" ;;
     healthy-after-lock) healthy_after_lock=true ;;
     disabled-before-rebind) rebind_result=3 ;;
     *) exit 97 ;;

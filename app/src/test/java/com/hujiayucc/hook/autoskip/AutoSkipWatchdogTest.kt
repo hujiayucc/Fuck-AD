@@ -3,7 +3,6 @@ package com.hujiayucc.hook.autoskip
 import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -20,24 +19,11 @@ class AutoSkipWatchdogTest {
     }
 
     @Test
-    fun packageStopRestoreRequiresAbruptFreshServiceState() {
-        assertTrue(runPackageStopRestoreCandidate())
-        assertTrue(runPackageStopRestoreCandidate(heartbeatAt = 999_999_910_000L))
-        assertFalse(runPackageStopRestoreCandidate(heartbeatAt = 999_999_909_000L))
-        assertFalse(runPackageStopRestoreCandidate(accessibilityEnabled = false))
-        assertFalse(runPackageStopRestoreCandidate(packageStopped = false))
-        assertFalse(runPackageStopRestoreCandidate(healthConnected = false))
-        assertFalse(runPackageStopRestoreCandidate(heartbeatAt = 1_000L))
-        assertFalse(runPackageStopRestoreCandidate(lastConnectedAt = 0L))
-    }
-
-    @Test
-    fun packageStopRestoreUsesTemporaryServiceStartToClearStoppedState() {
-        val success = runFixture("clear-stopped-package", "true")
-        assertEquals(success.output, 0, success.exitCode)
-
-        val failure = runFixture("clear-stopped-package", "false")
-        assertEquals(failure.output, 1, failure.exitCode)
+    fun stoppedOrUnknownNeverTriggersSettingsChanges() {
+        assertWatchdogTick("status disabled_by_user disabled_by_user false false -1 0\nnext 20", "stopped-package")
+        for (state in listOf("unknown", "interrupted")) {
+            assertWatchdogTick("status $state $state false false -1 0\nnext 20", state)
+        }
     }
 
     @Test
@@ -48,6 +34,9 @@ class AutoSkipWatchdogTest {
         val version = AutoSkipDaemonManager.CURRENT_STATUS_SCHEMA_VERSION
         assertEquals(version, status.get("schemaVersion"))
         assertEquals(version, status.get("version"))
+        assertEquals(AutoSkipDaemonManager.SCRIPT_REVISION, status.getInt("scriptRevision"))
+        assertEquals(7, status.getInt("boot"))
+        assertTrue(status.getLong("elapsed") >= 0)
         assertTrue(status.getInt("pid") > 0)
         assertEquals(status.get("pid"), status.get("watchdogPid"))
         assertEquals("healthy", status.get("lastAction"))
@@ -91,7 +80,7 @@ class AutoSkipWatchdogTest {
             "daemon-disabled"
         )
         for (scenario in listOf("no-grant", "expired", "clock-rollback", "elapsed-expired",
-            "excessive-grant", "excessive-elapsed")) {
+            "reboot", "boot-unknown", "inactive", "paused", "excessive-grant", "excessive-elapsed")) {
             assertWatchdogTick("status disabled daemon_disabled false false -1 0\nnext 60", scenario)
         }
         assertWatchdogTick(
@@ -117,10 +106,6 @@ class AutoSkipWatchdogTest {
         assertWatchdogTick(
             "status recovery_limited recovery_limited true false 80 3\nnext 20",
             "limited"
-        )
-        assertWatchdogTick(
-            "status recovery_limited recovery_limited false false 80 3\nnext 20",
-            "stopped-package-limited"
         )
     }
 
@@ -181,7 +166,7 @@ class AutoSkipWatchdogTest {
     }
 
     @Test
-    fun watchdogVerifiesBothRecoveryModesUnderLeaseAndCountsEachAttemptOnce() {
+    fun watchdogVerifiesRecoveryUnderLeaseAndCountsEachAttemptOnce() {
         assertWatchdogTick(
             """
             acquire daemon rebind
@@ -193,18 +178,6 @@ class AutoSkipWatchdogTest {
             next 20
             """,
             "rebind"
-        )
-        assertWatchdogTick(
-            """
-            acquire daemon restore_stopped_package
-            restore stopped package
-            verify
-            release
-            save 1
-            status package_stop_restore_verified verified_connection_refreshed true true 0 1
-            next 20
-            """,
-            "stopped-package"
         )
     }
 
@@ -253,7 +226,7 @@ class AutoSkipWatchdogTest {
 
     @Test
     fun expiryDuringRecoveryCancelsWritesAndPreservesExternalChanges() {
-        for (scenario in listOf("before-write", "after-remove", "external-change")) {
+        for (scenario in listOf("single", "alias", "unbound", "work-profile", "exit-restore", "exit", "lost-lock", "normal", "policy-change", "before-write", "after-remove", "master-off", "stopped", "external-change")) {
             val result = runFixture("expiry", scenario)
             assertEquals("$scenario: ${result.output}", 0, result.exitCode)
         }
@@ -263,25 +236,6 @@ class AutoSkipWatchdogTest {
         val result = runFixture("tick", scenario)
         assertEquals(result.output, 0, result.exitCode)
         assertEquals(expected.trimIndent(), result.output.trim())
-    }
-
-    private fun runPackageStopRestoreCandidate(
-        accessibilityEnabled: Boolean = true,
-        packageStopped: Boolean = true,
-        healthConnected: Boolean = true,
-        heartbeatAt: Long = 1_000_000_000_000L,
-        lastConnectedAt: Long = 999_999_999_000L
-    ): Boolean {
-        val result = runFixture(
-            "stopped-package-candidate",
-            if (accessibilityEnabled) "1" else "0",
-            packageStopped.toString(),
-            healthConnected.toString(),
-            heartbeatAt.toString(),
-            lastConnectedAt.toString()
-        )
-        assertTrue(result.output, result.exitCode in 0..1)
-        return result.exitCode == 0
     }
 
     private fun runFixture(name: String, vararg arguments: String): ShellResult {

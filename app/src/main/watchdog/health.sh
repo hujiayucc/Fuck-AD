@@ -1,5 +1,5 @@
 service_connection_records_all() {
-    dumpsys activity services 2>/dev/null |
+    system_query dumpsys activity services 2>/dev/null |
         grep -F "ConnectionRecord{" |
         grep -F "$SERVICE_PACKAGE/" |
         grep -F "$SERVICE_CLASS_NAME"
@@ -41,7 +41,8 @@ last_connected_at() {
 # 从同一份系统快照提取三个标志。只读取每个区段第一次出现的内容，
 # 兼容标题同行、下一行、仅显示服务标签三种输出，不保存系统原始转储。
 accessibility_flags() {
-    dumpsys accessibility 2>/dev/null |
+    accessibility_dump=$(system_query dumpsys accessibility 2>/dev/null) || return 1
+    printf '%s\n' "$accessibility_dump" |
         awk -v full="$SERVICE_COMPONENT" -v short="$SERVICE_COMPONENT_SHORT" \
             -v label="Service[label=$SERVICE_LABEL," '
         function flag(value) { return value ? "true" : "false" }
@@ -62,7 +63,7 @@ accessibility_flags() {
             }
             collect(line)
         }
-        END { print flag(bound), flag(binding), flag(crashed) }
+        END { if (!seen["Bound services:"]) exit 1; print flag(bound), flag(binding), flag(crashed) }
         '
 }
 
@@ -80,7 +81,18 @@ observe_service() {
     observed_current_sec=$(now_sec)
     observed_heartbeat=$(last_heartbeat)
     observed_age=$(heartbeat_age_seconds "$observed_heartbeat" "$observed_current_sec")
-    flags=$(accessibility_flags) || flags="false false false"
+    if [ -f "$HEALTH_FILE" ]; then
+        elapsed_beat=$(json_int heartbeatElapsed "$HEALTH_FILE" -1)
+        if is_decimal "$elapsed_beat" && [ "${#elapsed_beat}" -le 12 ]; then
+            elapsed_now=$(elapsed_seconds) || return 1
+            # Android shells can use 32-bit arithmetic. Truncate milliseconds
+            # before subtraction, including after 25+ days of uninterrupted uptime.
+            elapsed_padded="000$elapsed_beat"
+            elapsed_beat_seconds=$(decimal_normalize "${elapsed_padded%???}") || return 1
+            observed_age=$((elapsed_now - elapsed_beat_seconds))
+        fi
+    fi
+    flags=$(accessibility_flags) || return 1
     read -r observed_bound observed_binding observed_crashed <<EOF
 $flags
 EOF
@@ -88,7 +100,8 @@ EOF
     observed_connected=false
     observed_service_connected && observed_connected=true
     observed_health_connected=false
-    if [ -f "$HEALTH_FILE" ] && json_bool "serviceConnected" "$HEALTH_FILE"; then
+    if [ -f "$HEALTH_FILE" ] && [ "$(json_int boot "$HEALTH_FILE" -1)" = "$WATCHDOG_BOOT" ] &&
+        json_bool "serviceConnected" "$HEALTH_FILE"; then
         observed_health_connected=true
     fi
     observed_last_connected_at=$(last_connected_at)
@@ -108,26 +121,49 @@ observed_service_healthy() {
 }
 
 service_is_healthy_now() {
-    observe_service
+    observe_service || return 2
     observed_service_healthy
 }
 
-package_stopped() {
-    dumpsys package "$SERVICE_PACKAGE" 2>/dev/null |
-        grep -Eq '^[[:space:]]*User 0:.*[[:space:]]stopped=true([[:space:]]|$)'
+package_stop_state() {
+    package_dump=$(system_query dumpsys package "$SERVICE_PACKAGE" 2>/dev/null) || return 1
+    printf '%s\n' "$package_dump" |
+        awk '/^[[:space:]]*User 0:/ {
+            for (i=1;i<=NF;i++) if ($i=="stopped=false" || $i=="stopped=true") {
+                split($i,a,"="); print a[2]; found=1; exit
+            }
+        } END { if (!found) exit 1 }'
 }
 
-package_stop_restore_candidate() {
-    [ "$(read_accessibility_enabled)" = "1" ] || return 1
-    package_stopped || return 1
-    [ -f "$HEALTH_FILE" ] || return 1
-    json_bool "serviceConnected" "$HEALTH_FILE" || return 1
-
-    package_stop_restore_current_sec=$(now_sec)
-    package_stop_restore_heartbeat=$(last_heartbeat)
-    package_stop_restore_age=$(heartbeat_age_seconds "$package_stop_restore_heartbeat" "$package_stop_restore_current_sec")
-    package_stop_restore_connected_at=$(last_connected_at)
-    is_positive_decimal "$package_stop_restore_connected_at" || return 1
-    [ "$package_stop_restore_age" -ge 0 ] &&
-        [ "$package_stop_restore_age" -le "$PACKAGE_STOP_RESTORE_MAX_HEARTBEAT_AGE_SECONDS" ]
+# Require an exact component in user 0's Bound section. A label, an enabled
+# component or a binding in a work profile alone is never sufficient.
+has_other_bound_service() {
+    [ -n "$1" ] || return 1
+    bound_dump=$(system_query dumpsys accessibility 2>/dev/null) || return 1
+    printf '%s\n' "$bound_dump" | awk -v remaining="$1" -v own="$SERVICE_COMPONENT" '
+        function canonical(name, parts) {
+            if (split(name, parts, "/") != 2) return ""
+            if (substr(parts[2], 1, 1) == ".") return parts[1] "/" parts[1] parts[2]
+            return name
+        }
+        BEGIN {
+            count=split(remaining, entries, ":")
+            for (i=1;i<=count;i++) {
+                c=canonical(entries[i])
+                if (c != "" && c != own) enabled[c]=1
+            }
+        }
+        /User state\[/ { primary=0; bound=0 }
+        /attributes:\{id=/ { primary=($0 ~ /attributes:\{id=0[,} ]/); bound=0 }
+        primary {
+            line=$0
+            if (sub(/^.*Bound services:/, "", line)) bound=1
+            if (!bound) next
+            if (sub(/(Enabled services:|Binding services:|Crashed services:|Client list info:).*/, "", line)) bound=0
+            gsub(/[^a-zA-Z0-9_.$\/]/, " ", line)
+            n=split(line, tokens, " ")
+            for (i=1;i<=n;i++) if (canonical(tokens[i]) in enabled) found=1
+        }
+        END { exit !found }
+    '
 }

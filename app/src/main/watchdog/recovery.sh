@@ -1,6 +1,6 @@
 # 锁前、锁后以及实际写入前均需重新检查，避免打断已经自行恢复的服务。
 attempt_recovery() {
-    observe_service
+    observe_service || { report_check unknown; return 0; }
     if observed_service_healthy; then
         STATUS_REASON="rebind_skipped_healthy"
         write_status_if_needed "healthy" true true "$observed_age"
@@ -46,7 +46,7 @@ acquire_recovery_lease() {
 }
 
 recover_under_lock() {
-    observe_service
+    observe_service || { report_check unknown; return 0; }
     if observed_service_healthy; then
         STATUS_REASON="rebind_skipped_healthy"
         STATUS_ATTEMPT_STARTED_AT=$(now_ms)
@@ -64,13 +64,8 @@ recover_under_lock() {
         return 0
     fi
     capture_recovery_baseline
-    if [ "$recovery_mode" = "restore_stopped_package" ]; then
-        action_prefix="package_stop_restore"
-        restore_service_after_package_stop
-    else
-        action_prefix="rebind"
-        rebind_service
-    fi
+    action_prefix="rebind"
+    rebind_service
     handle_recovery_result "$?"
 }
 
@@ -86,7 +81,6 @@ capture_recovery_baseline() {
     STATUS_BEFORE_CONNECTED_AT="$observed_last_connected_at"
     STATUS_BEFORE_HEARTBEAT_AT="$observed_heartbeat"
     STATUS_ATTEMPT_STARTED_AT=$(now_ms)
-    log_recovery_started
 }
 
 handle_recovery_result() {
@@ -99,6 +93,10 @@ handle_recovery_result() {
                 recovery_action="${action_prefix}_unverified"
             fi
             observe_service
+            ;;
+        "$REBIND_MANUAL")
+            STATUS_ATTEMPT_FINISHED_AT=$(now_ms)
+            report_check manual_check
             ;;
         "$REBIND_ALREADY_HEALTHY")
             STATUS_REASON="rebind_skipped_healthy"
@@ -113,11 +111,7 @@ handle_recovery_result() {
                 report_check disabled
                 return 0
             fi
-            if [ "$recovery_mode" = "restore_stopped_package" ]; then
-                STATUS_REASON="package_stop_restore_cancelled"
-            else
-                STATUS_REASON="service_disabled_before_rebind"
-            fi
+            STATUS_REASON="service_disabled_before_rebind"
             STATUS_ATTEMPT_FINISHED_AT=$(now_ms)
             write_status_if_needed "disabled_by_user" false false -1
             log_state "recovery_cancelled|$recovery_mode|$STATUS_ATTEMPT_ID" \

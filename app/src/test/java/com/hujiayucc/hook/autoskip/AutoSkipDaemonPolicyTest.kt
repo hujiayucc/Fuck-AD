@@ -1,8 +1,6 @@
 package com.hujiayucc.hook.autoskip
 
 import com.hujiayucc.hook.utils.accessibilityComponentsEqual
-import com.hujiayucc.hook.utils.shouldRollbackAccessibilityEnabled
-import com.hujiayucc.hook.utils.shouldRollbackAccessibilityServices
 import java.io.File
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
@@ -14,11 +12,11 @@ import org.junit.Test
 
 class AutoSkipDaemonPolicyTest {
     @Test
-    fun autoRepairRequiresEnabledDaemonAndStaleStatus() {
+    fun repairPromptRequiresEnabledDaemonAndStaleStatus() {
         val now = 1_000_000L
 
         assertFalse(
-            shouldAutoRepairDaemon(
+            shouldPromptDaemonRepair(
                 daemonEnabled = false,
                 statusLastCheckAt = null,
                 lastRepairAttemptAt = 0L,
@@ -26,7 +24,7 @@ class AutoSkipDaemonPolicyTest {
             )
         )
         assertFalse(
-            shouldAutoRepairDaemon(
+            shouldPromptDaemonRepair(
                 daemonEnabled = true,
                 statusLastCheckAt = now - 90_000L,
                 lastRepairAttemptAt = 0L,
@@ -35,7 +33,7 @@ class AutoSkipDaemonPolicyTest {
             )
         )
         assertTrue(
-            shouldAutoRepairDaemon(
+            shouldPromptDaemonRepair(
                 daemonEnabled = true,
                 statusLastCheckAt = now - 90_001L,
                 lastRepairAttemptAt = 0L,
@@ -46,11 +44,11 @@ class AutoSkipDaemonPolicyTest {
     }
 
     @Test
-    fun autoRepairUpdatesFreshOlderDaemonSchema() {
+    fun repairPromptUpdatesFreshOlderDaemonSchema() {
         val now = 1_500_000L
 
         assertTrue(
-            shouldAutoRepairDaemon(
+            shouldPromptDaemonRepair(
                 daemonEnabled = true,
                 statusLastCheckAt = now,
                 lastRepairAttemptAt = 0L,
@@ -59,7 +57,7 @@ class AutoSkipDaemonPolicyTest {
             )
         )
         assertFalse(
-            shouldAutoRepairDaemon(
+            shouldPromptDaemonRepair(
                 daemonEnabled = true,
                 statusLastCheckAt = now,
                 lastRepairAttemptAt = 0L,
@@ -68,7 +66,7 @@ class AutoSkipDaemonPolicyTest {
             )
         )
         assertFalse(
-            shouldAutoRepairDaemon(
+            shouldPromptDaemonRepair(
                 daemonEnabled = true,
                 statusLastCheckAt = now,
                 lastRepairAttemptAt = now - 1L,
@@ -79,11 +77,11 @@ class AutoSkipDaemonPolicyTest {
     }
 
     @Test
-    fun autoRepairCooldownSurvivesActivityRecreation() {
+    fun repairPromptCooldownSurvivesActivityRecreation() {
         val now = 2_000_000L
 
         assertFalse(
-            shouldAutoRepairDaemon(
+            shouldPromptDaemonRepair(
                 daemonEnabled = true,
                 statusLastCheckAt = null,
                 lastRepairAttemptAt = now - 899_999L,
@@ -91,7 +89,7 @@ class AutoSkipDaemonPolicyTest {
             )
         )
         assertTrue(
-            shouldAutoRepairDaemon(
+            shouldPromptDaemonRepair(
                 daemonEnabled = true,
                 statusLastCheckAt = null,
                 lastRepairAttemptAt = now - 900_000L,
@@ -103,7 +101,7 @@ class AutoSkipDaemonPolicyTest {
     @Test
     fun clockRollbackDoesNotBlockRepairIndefinitely() {
         assertTrue(
-            shouldAutoRepairDaemon(
+            shouldPromptDaemonRepair(
                 daemonEnabled = true,
                 statusLastCheckAt = 2_000_000L,
                 lastRepairAttemptAt = 2_000_000L,
@@ -120,18 +118,6 @@ class AutoSkipDaemonPolicyTest {
         assertTrue(accessibilityComponentsEqual(full, short))
         assertTrue(accessibilityComponentsEqual(short, full.uppercase()))
         assertFalse(accessibilityComponentsEqual(short, "com.other/.autoskip.AutoSkipAccessibilityService"))
-    }
-
-    @Test
-    fun conditionalRollbackPreservesExternalSettingsUpdates() {
-        val writtenValues = setOf("service.one:target", "service.one")
-
-        assertTrue(shouldRollbackAccessibilityEnabled(1))
-        assertFalse(shouldRollbackAccessibilityEnabled(0))
-        assertFalse(shouldRollbackAccessibilityEnabled(null))
-        assertTrue(shouldRollbackAccessibilityServices("service.one", writtenValues))
-        assertFalse(shouldRollbackAccessibilityServices("service.one:external", writtenValues))
-        assertFalse(shouldRollbackAccessibilityServices(null, writtenValues))
     }
 
     @Test

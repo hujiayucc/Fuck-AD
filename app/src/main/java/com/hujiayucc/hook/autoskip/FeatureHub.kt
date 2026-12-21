@@ -35,6 +35,19 @@ object FeatureHub {
         context.contentResolver.call(bridge, "summary", null, null)?.getString("body") ?: "{}"
     )
 
+    fun guideAccessibility(activity: AppCompatActivity) {
+        val component = ComponentName(activity, AutoSkipAccessibilityService::class.java).flattenToString()
+        if (com.hujiayucc.hook.utils.PrivilegedPermissionGrantor.isAccessibilityServiceEnabled(activity, component)) return
+        MaterialAlertDialogBuilder(activity).setMessage(R.string.watch_guide)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.auto_skip_open_accessibility_settings) { _, _ ->
+                if (AutoSkipSettings.isEnabled(activity) && DeviceAccess.allowed) {
+                    runCatching { activity.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                        .onFailure { android.widget.Toast.makeText(activity, R.string.watch_guide, android.widget.Toast.LENGTH_LONG).show() }
+                }
+            }.show()
+    }
+
     fun showPause(activity: AppCompatActivity) {
         val labels = listOf(activity.getString(R.string.dashboard_resume),activity.getString(R.string.dashboard_pause_5),
             activity.getString(R.string.dashboard_pause_15), activity.getString(R.string.dashboard_pause_60),
@@ -63,6 +76,7 @@ object FeatureHub {
         context.startActivity(intent(context,"app").putExtra("pkg",packageName))
     fun openPrivacy(context: Context) = context.startActivity(intent(context,"privacy"))
     fun openBackup(context: Context) = context.startActivity(intent(context,"backup"))
+    fun openDaemonLogs(context: Context) = context.startActivity(intent(context, "daemonLogs"))
     fun openSubscriptions(context: Context) = context.startActivity(intent(context,"subscriptions"))
 }
 
@@ -85,11 +99,11 @@ internal object SkipPolicy {
             else -> System.currentTimeMillis() + minutes * 60000L
         }
         c.featurePrefs().edit { putLong("pause", until) }
+        AutoSkipKeepAliveCoordinator.sync(c)
         changed()
-        if (AutoSkipAccessibilityService.isConnectedInCurrentProcess()) {
-            AutoSkipAccessibilityService.refreshRunningNotification(c)
-        }
-        TileService.requestListeningState(c, ComponentName(c, SkipTile::class.java))
+        AutoSkipAccessibilityService.refreshConnectedNotification()
+        runCatching { TileService.requestListeningState(c, ComponentName(c, SkipTile::class.java)) }
+            .onFailure { android.util.Log.w("AutoSkip", "Could not refresh the Quick Settings tile") }
     }
 
     fun allowApp(c: Context, pkg: String): Boolean {
@@ -122,6 +136,8 @@ class SkipBridge : CallProvider() {
         val c = requireNotNull(context)
         return Bundle().apply {
             when (method) {
+                "syncPolicy" -> putBoolean("published", AutoSkipKeepAliveCoordinator.publishAndWait(c))
+                "keepAlive" -> putAll(KeepAliveState.live(c).bundle())
                 "refreshNotification" -> AutoSkipAccessibilityService.refreshConnectedNotification()
                 "pause" -> SkipPolicy.pause(c, requireNotNull(arg).toInt())
                 "forgetCloud" -> CloudVault(c).disable()
@@ -131,7 +147,9 @@ class SkipBridge : CallProvider() {
                     val data = AutoSkipHitLogStore.summary(c)
                         .put("rules",view.rules.size).put("sources",view.sources.size)
                         .put("enabled",AutoSkipSettings.isEnabled(c)).put("paused",SkipPolicy.paused(c))
+                        .put("serviceRequested", AutoSkipSettings.serviceRequested(c))
                         .put("dry",SkipPolicy.dry(c))
+                    DaemonDiagnostics.read(c).takeIf { it.alert }?.let { data.put("daemon", it.serviceAlert?.let(c::getString) ?: it.summary) }
                     putString("body",data.toString())
                 }
                 else -> throw IllegalArgumentException("Unknown operation")
@@ -170,7 +188,7 @@ class ModuleCountProvider : CallProvider() {
 
 class SkipPauseReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (!DeviceAccess.allowed) return
+        if (!DeviceAccess.allowed || !AutoSkipSettings.isEnabled(context)) return
         SkipPolicy.pause(context, if (SkipPolicy.paused(context)) 0 else 15)
     }
     companion object {
@@ -183,15 +201,16 @@ class SkipTile : TileService() {
     override fun onStartListening() { super.onStartListening(); render() }
     override fun onClick() {
         super.onClick()
-        if (!DeviceAccess.allowed) return render()
+        if (!DeviceAccess.allowed || !AutoSkipSettings.isEnabled(this)) return render()
         SkipPolicy.pause(this, if (SkipPolicy.paused(this)) 0 else -1)
         render()
     }
     private fun render() {
         val paused = SkipPolicy.paused(this)
         qsTile?.apply {
-            state = if (!DeviceAccess.allowed) Tile.STATE_UNAVAILABLE else if (paused) Tile.STATE_INACTIVE else Tile.STATE_ACTIVE
-            label = if (paused) getString(R.string.skip_extra_resume_auto_skip) else getString(R.string.skip_extra_pause_auto_skip)
+            val disabled = !AutoSkipSettings.isEnabled(this@SkipTile)
+            state = if (!DeviceAccess.allowed || disabled) Tile.STATE_UNAVAILABLE else if (paused) Tile.STATE_INACTIVE else Tile.STATE_ACTIVE
+            label = if (disabled) getString(R.string.watch_inactive) else if (paused) getString(R.string.skip_extra_resume_auto_skip) else getString(R.string.skip_extra_pause_auto_skip)
             updateTile()
         }
     }

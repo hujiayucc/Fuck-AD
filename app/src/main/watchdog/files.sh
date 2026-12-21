@@ -1,3 +1,20 @@
+# V7 writers emit flat compact objects containing only numbers and booleans.
+snapshot_number() {
+    case "$2" in
+        \{*\}) ;;
+        *) return 1 ;;
+    esac
+    field_value=$(printf '%s\n' "$2" | sed -n "s/.*\"$1\":\([0-9][0-9]*\)[,}].*/\1/p")
+    decimal_normalize "$field_value"
+}
+
+json_flag() {
+    case "$2" in
+        *"\"$1\":true,"*|*"\"$1\":true}") return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 json_bool() {
     key="$1"
     file="$2"
@@ -23,8 +40,9 @@ json_escape() {
 
 log_msg() {
     mkdir -p "$APP_DATA_DIR"
-    echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG_FILE"
-    tail -n 80 "$LOG_FILE" > "$LOG_FILE.tmp" 2>/dev/null && mv "$LOG_FILE.tmp" "$LOG_FILE"
+    echo "$(date '+%Y-%m-%d %H:%M:%S') $1" >> "$LOG_FILE"
+    tail -n 100 "$LOG_FILE" > "$LOG_FILE.tmp" 2>/dev/null && mv "$LOG_FILE.tmp" "$LOG_FILE"
+    chmod 644 "$LOG_FILE" 2>/dev/null
 }
 
 log_state() {
@@ -34,7 +52,12 @@ log_state() {
         return
     fi
     last_log_signature="$signature"
-    log_msg "$*"
+    event=${signature%%|*}
+    case "$event" in
+        recovery_backoff_*) event=recovery_backoff ;;
+        recovery_limited_*) event=recovery_limited ;;
+    esac
+    log_msg "$event"
 }
 
 # 先写同目录临时文件，避免读端在写入尚未完成时读到半份 JSON。

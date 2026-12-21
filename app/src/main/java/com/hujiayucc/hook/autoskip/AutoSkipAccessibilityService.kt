@@ -22,10 +22,12 @@ import com.hujiayucc.hook.R
 import com.hujiayucc.hook.ui.activity.AutoSkipRulesActivity
 import com.hujiayucc.hook.utils.LanguageUtils
 import java.util.Locale
-import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledExecutorService
-import java.util.concurrent.ScheduledFuture
-import java.util.concurrent.TimeUnit
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
 
 private const val DAEMON_HEARTBEAT_INTERVAL_MS = 10_000L
 private const val SERVICE_HEARTBEAT_INTERVAL_MS = 60_000L
@@ -36,73 +38,97 @@ private const val HEALTHY_ERROR_CLEAR_DELAY_MS = 60_000L
 class AutoSkipAccessibilityService : AccessibilityService() {
     @Volatile
     private var engine: AutoSkipEngine? = null
-    private val heartbeatExecutor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { task ->
-        Thread(task, "AutoSkipKeepAlive").apply { isDaemon = true }
+    private val main = Handler(Looper.getMainLooper())
+    private val timer = Runnable { keepAliveTick() }
+    private val retry = Runnable {
+        recovering = false
+        refreshKeepAlive()
     }
+    private var retries = 0
+    @Volatile private var recovering = false
+    @Volatile private var fallback = false
+    @Volatile private var notificationHidden = false
+    @Volatile private var foregroundStarted = false
     private var notificationPackageName: String? = null
-    private var notificationHidden = false
-    private var heartbeatFuture: ScheduledFuture<*>? = null
-    private var scheduledHeartbeatIntervalMs = 0L
     private var engineGeneration = 0
     private var consecutiveEventFailures = 0
-    @Volatile
+    private var workerFailures = 0
     private var lastHealthWriteAt = 0L
-    @Volatile
     private var lastNotificationRefreshAt = 0L
-    @Volatile
-    private var foregroundStarted = false
-    @Volatile
     private var healthySinceAt = 0L
-    @Volatile
     private var healthErrorCleared = false
+    private var listening = false
+    private var serviceActive = false
+    private var daemonActive = false
+    private var probePending = false
+    private var lastProbe = -1L
+    private var lastMode = ""
+    private val changes = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (bound === this@AutoSkipAccessibilityService) refreshKeepAlive()
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        bound?.takeIf { it !== this }?.detach("replaced")
         bound = this
-        current = null
-        if (!DeviceAccess.allowed) {
-            suspendInterception()
-            return
-        }
-        runCatching {
-            ensureServiceInfo()
-            recreateEngine()
-            val now = System.currentTimeMillis()
-            healthySinceAt = now
-            lastHealthWriteAt = now
-            AutoSkipHealth.markConnected(this, engineGeneration)
-            AutoSkipDaemonManager.writeConfig(this, preserveExistingEnabled = true)
-            refreshKeepAlive()
-            current = this
-        }.onFailure { error ->
-            stopHeartbeat()
-            runCatching { engine?.shutdown() }
-            engine = null
-            AutoSkipHealth.markConnectionFailure(this, "connect", error, engineGeneration)
-            stopForegroundNotification()
-            cancelRunningNotification(this)
-        }
+        if (!listening) listening = runCatching {
+            ContextCompat.registerReceiver(this, changes, IntentFilter().apply {
+                addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+                addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
+                addAction("android.os.action.POWER_SAVE_WHITELIST_CHANGED")
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_TIME_CHANGED)
+            }, ContextCompat.RECEIVER_NOT_EXPORTED)
+            true
+        }.getOrDefault(false)
+        resetRetries()
+        refreshKeepAlive()
     }
 
-    @Synchronized
-    private fun suspendInterception() {
-        stopHeartbeat()
+    private fun resetRetries() {
+        main.removeCallbacks(retry)
+        recovering = false
+        retries = 0
+    }
+
+    private fun transition(mode: String) {
+        if (lastMode == mode) return
+        lastMode = mode
+        DaemonDiagnostics.record(this, mode)
+    }
+
+    private fun suspendInterception(reason: String) {
+        main.removeCallbacks(timer)
+        resetRetries()
+        if (reason != "pause_timed") serviceActive = false
+        daemonActive = false
+        lastProbe = -1
         releaseEngine()
+        if (current === this) current = null
+        if (lastMode != reason) AutoSkipHealth.markDisconnected(this, reason)
+        transition(reason)
+        if (reason != "pause_timed") dismiss()
+    }
+
+    private fun dismiss() {
         stopForegroundNotification()
+        fallback = false
         cancelRunningNotification(this)
-        if (current === this) {
-            current = null
-            AutoSkipHealth.markDisconnected(this, "authorization")
-        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null || !DeviceAccess.allowed) return
-        if (!ensureEngine("event")) return
+        if (event == null || bound !== this || !DeviceAccess.allowed || !AutoSkipSettings.isEnabled(this)) return
+        if (SkipPolicy.paused(this)) {
+            if (foregroundStarted || fallback || notificationHidden) runCatching { updateRunningNotification(event) }
+            return
+        }
+        if (current !== this) return
         val activeEngine = engine ?: return
         val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
         val activePackage = activeRoot?.packageName?.toString().orEmpty()
-        runCatching { updateRunningNotification(event, activePackage) }
+        runCatching { if (foregroundStarted || fallback || notificationHidden) updateRunningNotification(event, activePackage) }
             .onFailure { recordKeepAliveError("notification", it) }
         runCatching {
             activeEngine.onAccessibilityEvent(event, activePackage, activeRoot?.windowId ?: -1)
@@ -115,11 +141,7 @@ class AutoSkipAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        if (!DeviceAccess.allowed || current !== this || engine == null) return
-        val now = System.currentTimeMillis()
-        if (now - lastHealthWriteAt < SERVICE_HEARTBEAT_INTERVAL_MS) return
-        lastHealthWriteAt = now
-        AutoSkipHealth.markHeartbeat(this, engineGeneration)
+        // An interruption only stops feedback. It cannot prove engine health.
     }
 
     @Suppress("DEPRECATION")
@@ -130,134 +152,126 @@ class AutoSkipAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun detach(reason: String) {
+        if (listening) runCatching { unregisterReceiver(changes) }
+        listening = false
+        if (bound !== this) return
+        suspendInterception(reason)
+        bound = null
+    }
+
     override fun onUnbind(intent: Intent?): Boolean {
-        if (bound === this) bound = null
-        AutoSkipHealth.markDisconnected(this, "unbind")
-        stopHeartbeat()
-        stopForegroundNotification()
-        cancelRunningNotification(this)
-        if (current === this) current = null
-        releaseEngine()
+        detach("unbind")
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
-        if (bound === this) bound = null
-        stopHeartbeat()
-        AutoSkipHealth.markDisconnected(this, "destroy")
-        if (current === this) current = null
-        stopForegroundNotification()
-        runCatching { NotificationManagerCompat.from(this).cancel(NOTIFICATION_ID) }
-        releaseEngine()
-        heartbeatExecutor.shutdownNow()
+        detach("destroy")
         super.onDestroy()
     }
 
     private fun releaseEngine() {
-        val activeEngine = engine
+        val previous = engine
         engine = null
-        runCatching { activeEngine?.shutdown() }
+        runCatching { previous?.shutdown() }
     }
 
-    @Synchronized
-    private fun ensureEngine(reason: String): Boolean {
-        if (!DeviceAccess.allowed || bound !== this) return false
+    private fun engineFailure(stage: String, error: Throwable) {
+        releaseEngine()
+        current = null
+        main.removeCallbacks(timer)
+        dismiss()
+        AutoSkipHealth.markConnectionFailure(this, stage, error, engineGeneration)
+        val delay = RETRY_DELAYS.getOrNull(retries++)
+        recovering = delay != null
+        transition(if (recovering) "engine_retry" else "engine_failed")
+        if (delay != null) main.postDelayed(retry, delay)
+    }
+
+    private fun ensureEngine(): Boolean {
         if (engine != null) return true
-        return runCatching {
-            recreateEngine()
-            val now = System.currentTimeMillis()
-            healthySinceAt = now
-            lastHealthWriteAt = now
-            AutoSkipHealth.markConnected(this, engineGeneration)
+        if (recovering || retries > RETRY_DELAYS.size) return false
+        val generation = ++engineGeneration
+        return try {
+            ensureServiceInfo()
+            consecutiveEventFailures = 0
+            workerFailures = 0
+            engine = AutoSkipEngine(this) { stage, error ->
+                main.post {
+                    if (current === this && generation == engineGeneration) handleServiceError("engine_$stage", error)
+                }
+            }
             current = this
+            healthySinceAt = SystemClock.elapsedRealtime()
+            lastHealthWriteAt = healthySinceAt
+            healthErrorCleared = false
+            AutoSkipHealth.markConnected(this, generation)
             true
-        }.onFailure { error ->
-            current = null
-            AutoSkipHealth.markConnectionFailure(this, "engine_$reason", error, engineGeneration)
-            stopForegroundNotification()
-            cancelRunningNotification(this)
-        }.getOrDefault(false)
+        } catch (failure: Exception) {
+            engineFailure("engine_connect", failure)
+            false
+        }
     }
 
-    @Synchronized
-    private fun refreshKeepAlive() {
+    // Only a completed pass on the service looper can advance the heartbeat.
+    private fun keepAliveTick() = refreshKeepAlive(forceNotification = false)
+
+    private fun refreshKeepAlive(forceNotification: Boolean = true) {
         if (bound !== this) return
-        if (!DeviceAccess.allowed) return suspendInterception()
-        val serviceKeepAliveEnabled = AutoSkipSettings.serviceKeepAliveEnabled(this)
-        val daemonKeepAliveEnabled = AutoSkipSettings.daemonKeepAliveEnabled(this)
-        val engineReady = serviceKeepAliveEnabled && ensureEngine("keep_alive")
-        if (shouldRunAccessibilityForeground(serviceKeepAliveEnabled, engineReady)) {
-            updateRunningNotification()
-        } else {
-            stopForegroundNotification()
-            cancelRunningNotification(this)
-        }
-        if (keepAliveHeartbeatRequired(serviceKeepAliveEnabled, daemonKeepAliveEnabled)) {
-            startHeartbeat(heartbeatIntervalMs(serviceKeepAliveEnabled, daemonKeepAliveEnabled))
-        } else {
-            stopHeartbeat()
-        }
-    }
-
-    @Synchronized
-    private fun startHeartbeat(intervalMs: Long) {
-        val activeFuture = heartbeatFuture
-        if (activeFuture != null && !activeFuture.isCancelled && !activeFuture.isDone &&
-            scheduledHeartbeatIntervalMs == intervalMs
-        ) {
+        main.removeCallbacks(timer)
+        if (!DeviceAccess.allowed) return suspendInterception("authorization")
+        if (!AutoSkipSettings.isEnabled(this)) return suspendInterception("inactive")
+        val pause = featurePrefs().getLong("pause", 0L)
+        if (pause == Long.MAX_VALUE) return suspendInterception("pause_manual")
+        val remaining = pause - System.currentTimeMillis()
+        val service = AutoSkipSettings.serviceKeepAliveEnabled(this)
+        val serviceChanged = serviceActive != service
+        serviceActive = service
+        val now = SystemClock.elapsedRealtime()
+        if (remaining > 0) {
+            suspendInterception("pause_timed")
+            if (service) refreshNotification() else dismiss()
+            main.postDelayed(timer, minOf(remaining, SERVICE_HEARTBEAT_INTERVAL_MS))
             return
         }
-        activeFuture?.cancel(false)
-        scheduledHeartbeatIntervalMs = intervalMs
-        heartbeatFuture = heartbeatExecutor.scheduleWithFixedDelay(
-            {
-                runCatching { keepAliveTick() }
-                    .onFailure { error -> recordKeepAliveError("heartbeat", error) }
-            },
-            intervalMs,
-            intervalMs,
-            TimeUnit.MILLISECONDS
-        )
-    }
-
-    @Synchronized
-    private fun stopHeartbeat() {
-        heartbeatFuture?.cancel(false)
-        heartbeatFuture = null
-        scheduledHeartbeatIntervalMs = 0L
-    }
-
-    @Synchronized
-    private fun keepAliveTick() {
-        if (!DeviceAccess.allowed || bound !== this) return stopHeartbeat()
-        val serviceKeepAliveEnabled = AutoSkipSettings.serviceKeepAliveEnabled(this)
-        val daemonKeepAliveEnabled = AutoSkipSettings.daemonKeepAliveEnabled(this)
-        if (!serviceKeepAliveEnabled) {
-            stopForegroundNotification()
-            cancelRunningNotification(this)
+        if (!ensureEngine()) return
+        val requested = AutoSkipSettings.daemonKeepAliveEnabled(this)
+        if (!requested) daemonActive = false
+        if (requested && !probePending && (forceNotification || lastProbe < 0 ||
+                now - lastProbe >= SERVICE_HEARTBEAT_INTERVAL_MS)) {
+            probePending = true
+            lastProbe = now
+            AutoSkipKeepAliveCoordinator.probe(applicationContext) { active ->
+                probePending = false
+                if (current === this && active != daemonActive) {
+                    daemonActive = active
+                    refreshKeepAlive(false)
+                }
+            }
         }
-        if (!keepAliveHeartbeatRequired(serviceKeepAliveEnabled, daemonKeepAliveEnabled)) {
-            stopHeartbeat()
-            return
-        }
-        val engineReady = ensureEngine("heartbeat")
-        val now = System.currentTimeMillis()
-        val writeIntervalMs = healthWriteIntervalMs(serviceKeepAliveEnabled, daemonKeepAliveEnabled)
-        if (engineReady && now - lastHealthWriteAt >= writeIntervalMs) {
-            lastHealthWriteAt = now
+        val interval = heartbeatIntervalMs(service, daemonActive)
+        if (interval > 0 && now - lastHealthWriteAt >= interval) {
             AutoSkipHealth.markHeartbeat(this, engineGeneration)
+            lastHealthWriteAt = now
         }
-        if (shouldRunAccessibilityForeground(serviceKeepAliveEnabled, engineReady) &&
-            now - lastNotificationRefreshAt >= NOTIFICATION_REFRESH_INTERVAL_MS
-        ) {
-            updateRunningNotification()
-        }
-        if (!engineReady) {
-            stopForegroundNotification()
-            cancelRunningNotification(this)
-        }
-        startHeartbeat(heartbeatIntervalMs(serviceKeepAliveEnabled, daemonKeepAliveEnabled))
-        if (engineReady) markHealthy(now)
+        if (!service) {
+            if (forceNotification || serviceChanged || foregroundStarted || fallback) dismiss()
+        } else if (forceNotification || serviceChanged || lastNotificationRefreshAt == 0L ||
+            now - lastNotificationRefreshAt >= NOTIFICATION_REFRESH_INTERVAL_MS || lastMode == "pause_timed")
+            refreshNotification()
+        transition(when {
+            !service && AutoSkipSettings.serviceRequested(this) -> "battery"
+            fallback -> "fallback"
+            foregroundStarted -> "foreground"
+            else -> "engine_ready"
+        })
+        markHealthy(now)
+        if (interval > 0) main.postDelayed(timer, (interval - (now - lastHealthWriteAt)).coerceIn(1L, interval))
+        else if (requested) main.postDelayed(timer, SERVICE_HEARTBEAT_INTERVAL_MS)
+    }
+
+    private fun refreshNotification() {
+        runCatching { updateRunningNotification() }.onFailure { recordKeepAliveError("notification", it) }
     }
 
     private fun ensureServiceInfo() {
@@ -275,37 +289,10 @@ class AutoSkipAccessibilityService : AccessibilityService() {
         serviceInfo = info
     }
 
-    @Synchronized
-    private fun recreateEngine() {
-        check(DeviceAccess.allowed && bound === this)
-        val previousEngine = engine
-        engine = null
-        runCatching { previousEngine?.shutdown() }
-        engineGeneration += 1
-        consecutiveEventFailures = 0
-        engine = AutoSkipEngine(this) { stage, error ->
-            handleEngineError(stage, error)
-        }
-    }
-
     private fun handleServiceError(stage: String, error: Throwable) {
         recordKeepAliveError(stage, error)
-        consecutiveEventFailures += 1
-        if (consecutiveEventFailures >= MAX_CONSECUTIVE_FAILURES) {
-            runCatching {
-                recreateEngine()
-                val now = System.currentTimeMillis()
-                healthySinceAt = now
-                lastHealthWriteAt = now
-                AutoSkipHealth.markConnected(this, engineGeneration)
-                current = this
-            }.onFailure { restartError ->
-                current = null
-                AutoSkipHealth.markConnectionFailure(this, "engine_recreate", restartError, engineGeneration)
-                stopForegroundNotification()
-                cancelRunningNotification(this)
-            }
-        }
+        val failures = if (stage.startsWith("engine_")) ++workerFailures else ++consecutiveEventFailures
+        if (failures >= MAX_CONSECUTIVE_FAILURES) engineFailure(stage, error)
     }
 
     private fun recordKeepAliveError(stage: String, error: Throwable) {
@@ -314,23 +301,21 @@ class AutoSkipAccessibilityService : AccessibilityService() {
         AutoSkipHealth.recordError(this, stage, error, engineGeneration)
     }
 
-    private fun handleEngineError(stage: String, error: Throwable) {
-        handleServiceError("engine_$stage", error)
-    }
-
-    private fun markHealthy(now: Long = System.currentTimeMillis()) {
+    private fun markHealthy(now: Long = SystemClock.elapsedRealtime()) {
         if (healthySinceAt == 0L) healthySinceAt = now
         if (!healthErrorCleared && shouldClearHealthError(healthySinceAt, now, HEALTHY_ERROR_CLEAR_DELAY_MS)) {
+            retries = 0
+            workerFailures = 0
             healthErrorCleared = true
             AutoSkipHealth.clearError(this, engineGeneration)
         }
     }
 
     private fun markNotificationEventIfNeeded(event: AccessibilityEvent, packageName: String) {
-        val now = System.currentTimeMillis()
+        val now = SystemClock.elapsedRealtime()
         if (now - lastHealthWriteAt < DAEMON_HEARTBEAT_INTERVAL_MS) return
-        val serviceKeepAliveEnabled = AutoSkipSettings.serviceKeepAliveEnabled(this)
-        val daemonKeepAliveEnabled = AutoSkipSettings.daemonKeepAliveEnabled(this)
+        val serviceKeepAliveEnabled = serviceActive
+        val daemonKeepAliveEnabled = daemonActive
         val writeIntervalMs = healthWriteIntervalMs(serviceKeepAliveEnabled, daemonKeepAliveEnabled)
             .takeIf { it > 0L }
             ?: SERVICE_HEARTBEAT_INTERVAL_MS
@@ -349,7 +334,7 @@ class AutoSkipAccessibilityService : AccessibilityService() {
     // the previous app's notification visible, including when returning to that same app.
     @Synchronized
     private fun updateRunningNotification(event: AccessibilityEvent? = null, activePackage: String? = null) {
-        if (bound !== this || engine == null || !DeviceAccess.allowed) return
+        if (bound !== this || !DeviceAccess.allowed || !serviceActive) return
         val active = activePackage ?: runCatching { rootInActiveWindow?.packageName?.toString() }
             .getOrNull().orEmpty()
         val source = event?.packageName?.toString().orEmpty()
@@ -357,11 +342,10 @@ class AutoSkipAccessibilityService : AccessibilityService() {
         notificationHidden = shouldHideAutoSkipNotification(active, event?.eventType ?: 0, source, wasHidden)
         if (notificationHidden) {
             if (!wasHidden || event == null) {
-                stopForegroundNotification()
-                cancelRunningNotification(this)
-                lastNotificationRefreshAt = System.currentTimeMillis()
+                dismiss()
+                lastNotificationRefreshAt = SystemClock.elapsedRealtime()
             }
-            if (event != null) markNotificationEventIfNeeded(event, "")
+            if (event != null && engine != null) markNotificationEventIfNeeded(event, "")
             return
         }
 
@@ -371,22 +355,22 @@ class AutoSkipAccessibilityService : AccessibilityService() {
             eventPackageName = source.takeUnless(::isIgnoredNotificationPackage).orEmpty(),
             activeWindowPackageName = activeTitle
         )
-        if (event != null) markNotificationEventIfNeeded(event, title)
+        if (event != null && engine != null) markNotificationEventIfNeeded(event, title)
         val titleChanged = title.isNotBlank() && title != notificationPackageName
         if (titleChanged) notificationPackageName = title
         if (event != null && !wasHidden && !titleChanged) return
-        if (event != null && !AutoSkipSettings.serviceKeepAliveEnabled(this)) return
-        lastNotificationRefreshAt = System.currentTimeMillis()
+        lastNotificationRefreshAt = SystemClock.elapsedRealtime()
         val notification = buildRunningNotification(this, notificationPackageName, engineGeneration)
         val foregroundUpdated = runCatching {
             startForeground(NOTIFICATION_ID, notification)
             foregroundStarted = true
+            fallback = false
             true
         }.onFailure { error ->
-            AutoSkipHealth.recordError(this, "foreground", error, engineGeneration)
+            recordKeepAliveError("foreground", error)
         }.getOrDefault(false)
         if (!foregroundUpdated) {
-            postNotification(this, notification, engineGeneration)
+            fallback = !foregroundStarted && postNotification(this, notification, engineGeneration)
         }
     }
 
@@ -400,6 +384,7 @@ class AutoSkipAccessibilityService : AccessibilityService() {
     companion object {
         private const val NOTIFICATION_CHANNEL_ID = "auto_skip_service"
         private const val NOTIFICATION_ID = 2601
+        private val RETRY_DELAYS = longArrayOf(2_000L, 5_000L, 15_000L)
         private const val MAX_CONSECUTIVE_FAILURES = 3
         @Volatile
         private var current: AutoSkipAccessibilityService? = null
@@ -408,17 +393,7 @@ class AutoSkipAccessibilityService : AccessibilityService() {
 
         internal fun onAccessChanged(context: Context) {
             SkipPolicy.changed()
-            val service = bound
-            if (!DeviceAccess.allowed) {
-                SkipPolicy.latestPreview = ""
-                service?.suspendInterception() ?: cancelRunningNotification(context)
-            } else if (service != null) {
-                runCatching {
-                    service.ensureServiceInfo()
-                    service.ensureEngine("authorized")
-                    service.refreshKeepAlive()
-                }.onFailure { service.recordKeepAliveError("authorization", it) }
-            }
+            if (bound != null) refreshConnectedNotification() else if (!DeviceAccess.allowed) cancelRunningNotification(context)
             runCatching {
                 android.service.quicksettings.TileService.requestListeningState(
                     context, android.content.ComponentName(context, SkipTile::class.java)
@@ -428,10 +403,6 @@ class AutoSkipAccessibilityService : AccessibilityService() {
 
         fun isConnectedInCurrentProcess(): Boolean {
             return current != null
-        }
-
-        fun isRuntimeConnected(context: Context): Boolean {
-            return isConnectedInCurrentProcess() || AutoSkipHealth.hasFreshHeartbeat(context)
         }
 
         private fun buildRunningNotification(
@@ -452,7 +423,8 @@ class AutoSkipAccessibilityService : AccessibilityService() {
             return NotificationCompat.Builder(appContext, NOTIFICATION_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_auto_skip_notification)
                 .setContentTitle(notificationTitle(appContext, packageName))
-                .setContentText(appContext.getString(R.string.auto_skip_accessibility_status_on))
+                .setContentText(appContext.getString(if (SkipPolicy.paused(context))
+                    R.string.watch_paused else R.string.auto_skip_accessibility_status_on))
                 .setContentIntent(pendingIntent)
                 .addAction(0, if (SkipPolicy.paused(appContext)) appContext.getString(R.string.dashboard_resume)
                     else appContext.getString(R.string.skip_extra_pause_fifteen_action), SkipPauseReceiver.action(appContext))
@@ -468,26 +440,20 @@ class AutoSkipAccessibilityService : AccessibilityService() {
                 .build()
         }
 
-        private fun postNotification(context: Context, notification: Notification, generation: Int) {
+        private fun postNotification(context: Context, notification: Notification, generation: Int): Boolean {
             val appContext = context.applicationContext
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-            ) {
-                return
-            }
-            runCatching {
+            ) return false
+            return runCatching {
                 NotificationManagerCompat.from(appContext).notify(NOTIFICATION_ID, notification)
             }.onFailure { error ->
                 AutoSkipHealth.recordError(appContext, "notification", error, generation)
-            }
+            }.isSuccess
         }
 
         private fun notificationTitle(context: Context, packageName: String?): String {
             val cleanPackageName = packageName?.takeIf { !isIgnoredNotificationPackage(it) }
-                ?: AutoSkipHealth.read(context)?.let { state ->
-                    state.lastTitlePackageName.takeIf { !isIgnoredNotificationPackage(it) }
-                        ?: state.lastEventPackageName.takeIf { !isIgnoredNotificationPackage(it) }
-                }
             if (cleanPackageName.isNullOrBlank()) return context.getString(R.string.auto_skip_notification_title)
             return runCatching {
                 val appInfo = context.packageManager.getApplicationInfo(cleanPackageName, 0)
@@ -523,32 +489,32 @@ class AutoSkipAccessibilityService : AccessibilityService() {
             runCatching { NotificationManagerCompat.from(context.applicationContext).cancel(NOTIFICATION_ID) }
         }
 
-        internal fun refreshConnectedNotification() {
-            val service = current ?: return
-            service.mainExecutor.execute {
-                if (current !== service) return@execute
-                runCatching { service.refreshKeepAlive() }
-                    .onFailure { service.recordKeepAliveError("refresh_notification", it) }
+        internal fun runtime(context: Context): KeepAliveState {
+            val service = bound
+            val manager = context.getSystemService(NotificationManager::class.java)
+            val notifications = runCatching {
+                manager.areNotificationsEnabled() &&
+                    manager.getNotificationChannel(NOTIFICATION_CHANNEL_ID)?.importance != NotificationManager.IMPORTANCE_NONE
+            }.getOrDefault(false)
+            return KeepAliveState(AutoSkipSettings.isEnabled(context), SkipPolicy.paused(context), DeviceAccess.allowed,
+                service != null, service != null && current === service, service?.recovering == true,
+                service?.foregroundStarted == true, service?.fallback == true, service?.notificationHidden == true,
+                AutoSkipSettings.isBatteryUsageUnrestricted(context), AutoSkipSettings.serviceRequested(context), notifications)
+        }
+
+        internal fun refreshConnectedNotification(retryFailed: Boolean = false) {
+            val service = bound ?: return
+            val refresh = Runnable {
+                if (bound === service) {
+                    if (retryFailed && !service.recovering && service.engine == null) service.resetRetries()
+                    service.refreshKeepAlive()
+                }
             }
+            if (Looper.myLooper() === Looper.getMainLooper()) refresh.run() else service.main.post(refresh)
         }
 
         fun refreshRunningNotification(context: Context) {
-            AutoSkipDaemonManager.writeConfig(context, preserveExistingEnabled = true)
-            if (!DeviceAccess.allowed) {
-                bound?.suspendInterception() ?: cancelRunningNotification(context)
-                return
-            }
-            val service = current
-            if (service != null) {
-                service.refreshKeepAlive()
-                return
-            }
-            if (AutoSkipHealth.hasFreshHeartbeat(context)) {
-                // Only the accessibility process can check the live foreground window.
-                FeatureHub.requestNotificationRefresh(context)
-            } else {
-                cancelRunningNotification(context)
-            }
+            if (bound != null) refreshConnectedNotification() else FeatureHub.requestNotificationRefresh(context)
         }
     }
 }

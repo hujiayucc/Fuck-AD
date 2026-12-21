@@ -44,7 +44,7 @@ class AutoSkipNotificationHostTest {
         ReflectionHelpers.setStaticField(Data::class.java, "cachedLocalPrefs", null)
         ReflectionHelpers.setStaticField(AutoSkipRuleStorage::class.java, "store", null)
         AccessFixture.sponsor()
-        service.prefsBridge.edit().clear().putBoolean("autoSkipServiceKeepAlive", true).commit()
+        service.prefsBridge.edit().clear().putBoolean("autoSkipEnabled", true).putBoolean("autoSkipServiceKeepAlive", true).commit()
         shadowOf(service.application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         shadowOf(service.getSystemService(PowerManager::class.java))
             .setIgnoringBatteryOptimizations(service.packageName, true)
@@ -158,9 +158,114 @@ class AutoSkipNotificationHostTest {
         assertNotNull(notification())
     }
 
+    @Test fun disabledAndRevokedServicesRemainBoundButCannotRestartFromEvents() {
+        connect(reader)
+        AutoSkipSettings.setEnabled(service, false)
+        window(reader, reader)
+        heartbeat()
+        val disabled = KeepAliveState.live(service)
+        assertTrue(disabled.bound)
+        assertFalse(disabled.ready || disabled.foreground)
+        assertNull(notification())
+        AutoSkipSettings.setEnabled(service, true)
+        assertTrue(KeepAliveState.live(service).ready)
+        AccessFixture.clear()
+        AutoSkipAccessibilityService.onAccessChanged(service)
+        window(reader, reader)
+        assertFalse(KeepAliveState.live(service).ready)
+        assertNull(notification())
+        AccessFixture.sponsor()
+        AutoSkipAccessibilityService.onAccessChanged(service)
+        assertTrue(KeepAliveState.live(service).ready)
+    }
+
+    @Test fun pauseResumeAndBatteryChangesDoNotRequireRebinding() {
+        connect(reader)
+        SkipPolicy.pause(service, -1)
+        assertTrue(KeepAliveState.live(service).paused)
+        assertFalse(KeepAliveState.live(service).ready)
+        assertNull(notification())
+        SkipPolicy.pause(service, 0)
+        assertNotNull(notification())
+        val power = shadowOf(service.getSystemService(PowerManager::class.java))
+        power.setIgnoringBatteryOptimizations(service.packageName, false)
+        heartbeat()
+        assertNull(notification())
+        assertTrue(KeepAliveState.live(service).ready)
+        assertEquals(com.hujiayucc.hook.R.string.watch_battery, DaemonDiagnostics.read(service).serviceAlert)
+        power.setIgnoringBatteryOptimizations(service.packageName, true)
+        AutoSkipAccessibilityService.refreshConnectedNotification()
+        assertNotNull(notification())
+        SkipPolicy.pause(service, 5)
+        assertFalse(KeepAliveState.live(service).ready)
+        assertEquals(service.getString(com.hujiayucc.hook.R.string.watch_paused),
+            notification()?.extras?.getCharSequence(Notification.EXTRA_TEXT))
+    }
+
+    @Test fun timedPauseResumesWithBothKeepAliveOptionsOff() {
+        AutoSkipSettings.setServiceKeepAliveEnabled(service, false)
+        service.featurePrefs().edit().putLong("pause", System.currentTimeMillis() + 1000L).commit()
+        ReflectionHelpers.callInstanceMethod<Void>(service, "onServiceConnected")
+        assertFalse(KeepAliveState.live(service).ready)
+        // Robolectric advances Handler time independently of the JVM wall clock.
+        // Move the persisted deadline past due without sending a refresh.
+        service.featurePrefs().edit().putLong("pause", System.currentTimeMillis() - 1L).commit()
+        shadowOf(Looper.getMainLooper()).idleFor(1100, TimeUnit.MILLISECONDS)
+        assertTrue(KeepAliveState.live(service).ready)
+        assertNull(notification())
+    }
+
+    @Test fun recoveryIsBoundedAndExplicitCheckCanRestartAfterExhaustion() {
+        connect(reader)
+        fun fail() {
+            repeat(3) {
+                ReflectionHelpers.callInstanceMethod<Void>(service, "handleServiceError",
+                    ReflectionHelpers.ClassParameter.from(String::class.java, "test"),
+                    ReflectionHelpers.ClassParameter.from(Throwable::class.java, IllegalStateException("test")))
+            }
+        }
+        for (delay in listOf(2L, 5L, 15L)) {
+            fail()
+            window(reader, reader)
+            assertTrue(KeepAliveState.live(service).recovering)
+            assertNull(notification())
+            shadowOf(Looper.getMainLooper()).idleFor(delay, TimeUnit.SECONDS)
+            assertTrue(KeepAliveState.live(service).ready)
+        }
+        fail()
+        assertFalse(KeepAliveState.live(service).recovering)
+        heartbeat()
+        window(reader, reader)
+        assertFalse(KeepAliveState.live(service).ready)
+        AutoSkipAccessibilityService.refreshConnectedNotification(retryFailed = true)
+        assertTrue(KeepAliveState.live(service).ready)
+        fail()
+        service.onUnbind(null)
+        shadowOf(Looper.getMainLooper()).idleFor(3, TimeUnit.SECONDS)
+        assertFalse(KeepAliveState.live(service).bound)
+        assertFalse(KeepAliveState.live(service).ready)
+        assertNull(notification())
+    }
+
+    @Test fun replacingServiceIgnoresLateDestroyAndUsesLiveIpc() {
+        Robolectric.setupContentProvider(SkipBridge::class.java)
+        connect(reader)
+        val old = service
+        service = Robolectric.buildService(AutoSkipAccessibilityService::class.java).create().get()
+        accessibility = Shadow.extract(service)
+        connect(reader)
+        old.onDestroy()
+        assertTrue(KeepAliveState.read(service)!!.ready)
+        assertNotNull(notification())
+        service.onUnbind(null)
+        assertFalse(KeepAliveState.read(service)!!.bound)
+    }
+
     @Test fun fallbackNotificationAlsoDisappears() {
         accessibility.setThrowInStartForeground(IllegalStateException("test fallback"))
         connect(reader)
+        assertTrue(KeepAliveState.live(service).fallback)
+        assertFalse(KeepAliveState.live(service).foreground)
         assertNotNull(notification())
         window(plugin, plugin)
         assertNull(notification())

@@ -68,6 +68,9 @@ write_status() (
 {
   "version": $STATUS_SCHEMA_VERSION,
   "schemaVersion": $STATUS_SCHEMA_VERSION,
+  "scriptRevision": $SCRIPT_REVISION,
+  "boot": $WATCHDOG_BOOT,
+  "elapsed": $(elapsed_seconds || echo 0),
   "processName": "$PROCESS_NAME",
   "pid": $$,
   "watchdogPid": $$,
@@ -109,10 +112,10 @@ EOF
 
 # 参数依次为动作、服务开关、系统连接状态、心跳年龄。年龄自然增长不触发额外写入。
 write_status_if_needed() {
-    status_now=$(now_sec)
+    status_now=$(elapsed_seconds) || return 1
     status_signature="$1|$2|$3|$recover_count|$last_recover_at|$STATUS_REASON"
     status_signature="$status_signature|$STATUS_PREVIOUS_SERVICE_PID|$STATUS_SERVICE_PID"
-    status_signature="$status_signature|$STATUS_LAST_CONNECTED_AT|$STATUS_LAST_HEARTBEAT_AT"
+    status_signature="$status_signature|$STATUS_LAST_CONNECTED_AT"
     status_signature="$status_signature|$STATUS_VERIFICATION_ELAPSED_SECONDS|$STATUS_ATTEMPT_ID|$STATUS_ATTEMPT_FINISHED_AT"
     status_signature="$status_signature|$STATUS_BEFORE_BOUND|$STATUS_AFTER_BOUND|$STATUS_BEFORE_BINDING|$STATUS_AFTER_BINDING"
     status_signature="$status_signature|$STATUS_BEFORE_CRASHED|$STATUS_AFTER_CRASHED"
