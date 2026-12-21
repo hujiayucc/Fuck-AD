@@ -327,8 +327,8 @@ android {
         applicationId = "com.hujiayucc.hook"
         minSdk = 30
         targetSdk = 37
-        versionCode = 10800
-        versionName = "3.0.8"
+        versionCode = 10900
+        versionName = "3.0.9"
         validateRulePublicKey(rulePublicKey)
         buildConfigField("String", "RULE_PUBLIC_KEY", "\"$rulePublicKey\"")
         buildConfigField("Long", "BUILD_TIME", "${buildTimeMillis}L")
