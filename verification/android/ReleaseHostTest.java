@@ -128,41 +128,54 @@ public class ReleaseHostTest {
         AccessFixture.sponsor();
         ServerSocket server=new ServerSocket();
         server.bind(new InetSocketAddress("127.0.0.1",0));
-        AtomicReference<String> name=new AtomicReference<>("new");
+        AtomicReference<String> response=new AtomicReference<>(namedFeed("Original feed", "new"));
         Thread listener=new Thread(() -> {
             while(!server.isClosed()) try(Socket client=server.accept()) {
                 java.io.BufferedReader request = new java.io.BufferedReader(new java.io.InputStreamReader(client.getInputStream()));
                 while (true) { String line=request.readLine(); if(line==null || line.isEmpty()) break; }
-            byte[] body=("[{\"id\":\"rule\",\"name\":\""+name.get()+"\",\"packageName\":\"sample.app\",\"match\":{\"text\":[\"Skip\"]}}]").getBytes();
-                client.getOutputStream().write(("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: "+body.length+"\r\n\r\n").getBytes());
+                byte[] body=response.get().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                client.getOutputStream().write(("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json5\r\nContent-Length: "+body.length+"\r\n\r\n").getBytes());
                 client.getOutputStream().write(body);
             } catch(java.io.IOException stop) { break; }
         });
         listener.setDaemon(true);
         listener.start();
         try {
-            String url="http://127.0.0.1:"+server.getLocalPort()+"/rules";
+            String url="http://127.0.0.1:"+server.getLocalPort()+"/rules.json5";
             AutoSkipRuleRepository repo=new AutoSkipRuleRepository(c);
             AutoSkipRuleRepository.PreparedUpdate preview=repo.prepareNew$app(url);
             assertTrue(preview.getResult().getDetails(),preview.getResult().getSuccess());
             assertTrue(repo.sources().isEmpty());
             assertTrue(preview.getApplyUpdate().invoke().getSuccess());
+            assertEquals("Original feed",repo.sources().get(0).getName());
             String id=repo.sources().get(0).getId();
             repo.setSourceEnabled(id,false);
             repo.prepareNew$app(url);
             assertFalse(repo.sources().get(0).getEnabled());
             repo.setSourceEnabled(id,true);
             for(int i=0;i<6;i++) {
-                name.set("r"+i);
+                response.set(namedFeed("  Renamed\\nfeed  ", "r"+i));
                 assertTrue(repo.prepare$app(id).getApplyUpdate().invoke().getSuccess());
             }
+            assertEquals("Renamed feed",repo.sources().get(0).getName());
+            response.set("{name:'Rejected feed',rules:[]}");
+            assertFalse(repo.prepare$app(id).getApplyUpdate().invoke().getSuccess());
+            assertEquals("Renamed feed",repo.sources().get(0).getName());
             RuleHistory h=new RuleHistory(c,id);
             assertEquals(5,h.versions().size());
+            response.set(namedFeed("Stale feed", "r5"));
             AutoSkipRuleRepository.PreparedUpdate stale=repo.prepare$app(id);
             repo.rollback$app(id,h.versions().get(0));
             assertFalse(stale.getApplyUpdate().invoke().getSuccess());
             assertEquals("r4",AutoSkipRuleStorage.INSTANCE.get(c).read().getSubscriptions().get(id).get(0).getName());
             assertFalse(c.getSharedPreferences("skip_features",0).getBoolean("auto:"+id,true));
+            ReflectionHelpers.setStaticField(AutoSkipRuleStorage.class,"store",null);
+            assertEquals("Renamed feed",new AutoSkipRuleRepository(c).sources().get(0).getName());
         } finally { server.close(); }
+    }
+
+    private static String namedFeed(String name, String ruleName) {
+        return "{/* JSON5 */ data:{name:'"+name+"',rules:[{id:'rule',name:'"+ruleName+
+                "',packageName:'sample.app',match:{text:['Skip',]},},],},}";
     }
 }

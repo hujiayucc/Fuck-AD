@@ -66,6 +66,15 @@
     <string name="auto_skip_delete_source">Delete source</string>
     <string name="auto_skip_delete_subscription_confirm">Delete this subscription source and its cached rules?\n\n%1$s</string>
     <string name="auto_skip_add_local_rule">Add local rule</string>
+    <string name="auto_skip_visual_rule_editor">Visual editor</string>
+    <string name="auto_skip_import_file">Import from file</string>
+    <string name="auto_skip_import_text">Enter or paste JSON / JSON5</string>
+    <string name="auto_skip_import_url">Import from URL</string>
+    <string name="auto_skip_import_text_hint">Rule JSON / JSON5</string>
+    <string name="auto_skip_subscription_url_hint">JSON / JSON5 subscription URL</string>
+    <string name="auto_skip_import_preview">Preview</string>
+    <string name="auto_skip_import_confirm">Import</string>
+    <string name="auto_skip_file_picker_unavailable">The system file picker is unavailable.</string>
     <string name="auto_skip_edit_rule">Edit rule</string>
     <string name="auto_skip_delete_rule">Delete rule</string>
     <string name="auto_skip_delete_rule_confirm">Delete local rule "%1$s"?</string>
@@ -78,7 +87,7 @@
     <string name="auto_skip_update_failed">Update failed</string>
     <string name="auto_skip_update_result">Rule update result</string>
     <string name="auto_skip_copy_json">Copy JSON</string>
-    <string name="auto_skip_advanced_json">Advanced JSON</string>
+    <string name="auto_skip_advanced_json">Advanced JSON / JSON5</string>
     <string name="auto_skip_rule_id">Rule ID</string>
     <string name="auto_skip_rule_name">Rule name</string>
     <string name="auto_skip_package_name">Package name</string>

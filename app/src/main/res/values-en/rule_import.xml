@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="auto_skip_rule_read_failed">Could not read the file. Choose a UTF-8 JSON or JSON5 file.</string>
+    <string name="auto_skip_rule_too_large">The rule file must be 10 MiB or smaller.</string>
+    <string name="auto_skip_rule_invalid_document">No usable rules found. Check the JSON or JSON5 syntax and matching conditions.</string>
+    <string name="auto_skip_rule_import_confirm">Import local rules?</string>
+    <string name="auto_skip_rule_merge_summary">Rules found (%1$d)\nNew rules (%2$d)\nUpdates by matching ID (%3$d)\n\nOther local rules will be kept.</string>
+    <string name="auto_skip_rule_stale_preview">Your rules have changed. Preview the import again.</string>
+</resources>

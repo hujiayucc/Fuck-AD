@@ -63,6 +63,15 @@
     <string name="auto_skip_delete_source">删除订阅源</string>
     <string name="auto_skip_delete_subscription_confirm">删除此订阅源及其缓存规则？\n\n%1$s</string>
     <string name="auto_skip_add_local_rule">添加本地规则</string>
+    <string name="auto_skip_visual_rule_editor">可视化编辑</string>
+    <string name="auto_skip_import_file">从文件导入</string>
+    <string name="auto_skip_import_text">输入或粘贴 JSON / JSON5</string>
+    <string name="auto_skip_import_url">从 URL 导入</string>
+    <string name="auto_skip_import_text_hint">规则 JSON / JSON5</string>
+    <string name="auto_skip_subscription_url_hint">JSON / JSON5 订阅网址</string>
+    <string name="auto_skip_import_preview">预览</string>
+    <string name="auto_skip_import_confirm">导入</string>
+    <string name="auto_skip_file_picker_unavailable">无法打开系统文件选择器。</string>
     <string name="auto_skip_edit_rule">编辑规则</string>
     <string name="auto_skip_delete_rule">删除规则</string>
     <string name="auto_skip_delete_rule_confirm">删除本地规则“%1$s”？</string>
@@ -75,7 +84,7 @@
     <string name="auto_skip_update_failed">更新失败</string>
     <string name="auto_skip_update_result">规则更新结果</string>
     <string name="auto_skip_copy_json">复制 JSON</string>
-    <string name="auto_skip_advanced_json">高级 JSON</string>
+    <string name="auto_skip_advanced_json">高级 JSON / JSON5</string>
     <string name="auto_skip_rule_id">规则 ID</string>
     <string name="auto_skip_rule_name">规则名称</string>
     <string name="auto_skip_package_name">包名</string>

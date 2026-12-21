@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="auto_skip_rule_read_failed">无法读取文件，请选择 UTF-8 编码的 JSON 或 JSON5 文件。</string>
+    <string name="auto_skip_rule_too_large">规则文件不能超过 10 MiB。</string>
+    <string name="auto_skip_rule_invalid_document">未找到可用规则，请检查 JSON 或 JSON5 语法和匹配条件。</string>
+    <string name="auto_skip_rule_import_confirm">导入本地规则？</string>
+    <string name="auto_skip_rule_merge_summary">识别出 %1$d 条规则，将新增 %2$d 条，更新 %3$d 条同 ID 规则。保留其他本地规则。</string>
+    <string name="auto_skip_rule_stale_preview">规则已发生变化，请重新预览后再导入。</string>
+</resources>

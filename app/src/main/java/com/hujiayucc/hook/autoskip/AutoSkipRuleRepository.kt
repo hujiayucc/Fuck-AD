@@ -4,8 +4,13 @@ import com.hujiayucc.hook.author.R as AuthorR
 import com.hujiayucc.hook.author.access.DeviceAccess
 
 import androidx.core.content.edit
+import android.content.ContentResolver
 import android.content.Context
+import android.net.Uri
+import android.os.CancellationSignal
 import com.hujiayucc.hook.R
+import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
@@ -165,7 +170,7 @@ class AutoSkipRuleRepository(private val context: Context) {
             else state.updatedSources.add(source)
         }
         val result = sourceUpdateResult(state)
-        val overlaps = detectConflicts(start.copy(sources = sources, subscriptions = state.newRules))
+        val overlaps = detectConflicts(start.copy(sources = sources, subscriptions = state.newRules), 25)
         return PreparedUpdate(result,overlaps) {
             requireEditing()
             if (state.shouldPersistRules && !persistSourceUpdate(start, state)) {
@@ -174,8 +179,8 @@ class AutoSkipRuleRepository(private val context: Context) {
         }
     }
 
-    internal fun detectConflicts(data: AutoSkipRuleData = store.read()): List<String> =
-        conflicts(builtinRules() + data.sources.filter { it.enabled }.flatMap { data.subscriptions[it.id].orEmpty() } + data.local)
+    internal fun detectConflicts(data: AutoSkipRuleData = store.read(), limit: Int = Int.MAX_VALUE): List<String> =
+        conflicts(builtinRules() + data.sources.filter { it.enabled }.flatMap { data.subscriptions[it.id].orEmpty() } + data.local, limit)
 
     internal fun rollback(id: String, version: Long) = synchronized(store) {
         requireEditing()
@@ -205,7 +210,7 @@ class AutoSkipRuleRepository(private val context: Context) {
             return
         }
         runCatching { downloadRules(source) }
-            .onSuccess { rules -> applyDownloadedRules(source, rules, urlsForFullEnable, state) }
+            .onSuccess { downloaded -> applyDownloadedRules(source, downloaded, urlsForFullEnable, state) }
             .onFailure { error ->
                 val message = error.message ?: appContext.getString(R.string.auto_skip_update_failed)
                 recordSourceFailure(
@@ -219,10 +224,11 @@ class AutoSkipRuleRepository(private val context: Context) {
 
     private fun applyDownloadedRules(
         source: AutoSkipRuleSourceConfig,
-        rules: List<AutoSkipRule>,
+        downloaded: AutoSkipRuleParser.ParsedRules,
         urlsForFullEnable: Set<String>,
         state: SourceUpdateState
     ) {
+        val rules = downloaded.rules
         val previous = state.oldRules[source.id].orEmpty()
         when (downloadedRuleRejection(previous.size, rules.size)) {
             DownloadedRuleRejection.EMPTY -> {
@@ -265,6 +271,7 @@ class AutoSkipRuleRepository(private val context: Context) {
         state.updatedSources.add(
             source.copy(
                 lastUpdateTime = System.currentTimeMillis(),
+                name = downloaded.subscriptionName,
                 lastResult = appContext.getString(
                     R.string.auto_skip_result_source_update_detail,
                     diff.added,
@@ -335,28 +342,99 @@ class AutoSkipRuleRepository(private val context: Context) {
         )
     }
 
-    fun importLocalRules(json: String): AutoSkipUpdateResult = synchronized(store) {
+    internal fun prepareLocalImport(uri: Uri, cancellation: CancellationSignal = CancellationSignal()): PreparedUpdate {
         requireEditing()
+        val readError = appContext.getString(R.string.auto_skip_rule_read_failed)
+        require(uri.scheme == ContentResolver.SCHEME_CONTENT) { readError }
+        cancellation.throwIfCanceled()
+        val text = try {
+            val asset = appContext.contentResolver.openAssetFileDescriptor(uri, "r", cancellation)
+            requireNotNull(asset) { readError }.use { descriptor ->
+                descriptor.createInputStream().use { stream ->
+                    cancellation.setOnCancelListener {
+                        try {
+                            stream.close()
+                        } catch (_: IOException) {
+                            // The read loop also checks the cancellation signal.
+                        }
+                    }
+                    try {
+                        readRuleText(stream, cancellation)
+                    } finally {
+                        cancellation.setOnCancelListener(null)
+                    }
+                }
+            }
+        } catch (failure: IOException) {
+            throw IllegalArgumentException(readError, failure)
+        } catch (failure: SecurityException) {
+            throw IllegalArgumentException(readError, failure)
+        }
+        return prepareLocalImport(text, cancellation)
+    }
+
+    private fun readRuleText(stream: InputStream, cancellation: CancellationSignal? = null): String =
+        stream.limitedText(MAX_RULE_BYTES, appContext.getString(R.string.auto_skip_rule_too_large), cancellation)
+
+    private fun checkRuleSize(json: String) {
+        require(json.length <= MAX_RULE_BYTES &&
+            (json.length <= MAX_RULE_BYTES / 3 || json.toByteArray().size <= MAX_RULE_BYTES)) {
+            appContext.getString(R.string.auto_skip_rule_too_large)
+        }
+    }
+
+    internal fun prepareLocalImport(json: String, cancellation: CancellationSignal? = null): PreparedUpdate {
+        requireEditing()
+        cancellation?.throwIfCanceled()
+        checkRuleSize(json)
         val imported = AutoSkipRuleParser.parseRules(json, AutoSkipRuleSource.LOCAL, "local")
             .map { it.copy(source = AutoSkipRuleSource.LOCAL, sourceId = "local") }
-        if (imported.isEmpty()) return AutoSkipUpdateResult(false, appContext.getString(R.string.auto_skip_result_no_valid_rule), 0, 0, 0)
-        val old = store.read().local
-        val diff = diffRules(old, imported)
-        saveLocalRules(imported)
-        AutoSkipSettings.addEnabledPackages(appContext, packageNamesForAutoEnable(imported))
-        return AutoSkipUpdateResult(
+        cancellation?.throwIfCanceled()
+        require(imported.isNotEmpty()) { appContext.getString(R.string.auto_skip_rule_invalid_document) }
+        val start = store.read()
+        val merged = start.local.associateByTo(linkedMapOf()) { it.id }
+        imported.forEach { merged[it.id] = it }
+        val next = merged.values.toList()
+        val diff = diffRules(start.local, next)
+        val preview = AutoSkipUpdateResult(
             success = true,
-            message = appContext.getString(R.string.auto_skip_result_imported, imported.size),
+            message = appContext.getString(R.string.auto_skip_rule_import_confirm),
             added = diff.added,
             changed = diff.changed,
             failed = 0,
-            removed = diff.removed,
-            details = "+${diff.added} ~${diff.changed} -${diff.removed}"
+            details = appContext.getString(R.string.auto_skip_rule_merge_summary, imported.size, diff.added, diff.changed)
         )
+        val overlaps = detectConflicts(start.copy(local = next), 25)
+        return PreparedUpdate(preview, overlaps) {
+            requireEditing()
+            val saved = store.update(expected = start) {
+                if (diff.added == 0 && diff.changed == 0) it
+                else it.copy(local = next, lastUpdateTime = System.currentTimeMillis())
+            }
+            if (!saved) {
+                AutoSkipUpdateResult(false, appContext.getString(R.string.auto_skip_rule_stale_preview), 0, 0, 1)
+            } else {
+                if (diff.added != 0 || diff.changed != 0) {
+                    AutoSkipSettings.addEnabledPackages(appContext, packagesForAutoEnable(start.local, imported))
+                    SkipPolicy.changed()
+                }
+                preview.copy(message = appContext.getString(R.string.auto_skip_result_imported, imported.size), details = "")
+            }
+        }
+    }
+
+    fun importLocalRules(json: String): AutoSkipUpdateResult {
+        val preview = try {
+            prepareLocalImport(json)
+        } catch (invalid: IllegalArgumentException) {
+            return AutoSkipUpdateResult(false, invalid.message ?: appContext.getString(R.string.auto_skip_import_failed), 0, 0, 1)
+        }
+        return preview.applyUpdate()
     }
 
     fun saveLocalRule(json: String, replaceRuleId: String? = null): AutoSkipUpdateResult = synchronized(store) {
         requireEditing()
+        checkRuleSize(json)
         val parsed = AutoSkipRuleParser.parseSingleRule(json, AutoSkipRuleSource.LOCAL, "local")
             ?.copy(source = AutoSkipRuleSource.LOCAL, sourceId = "local")
             ?: return AutoSkipUpdateResult(false, appContext.getString(R.string.auto_skip_result_no_valid_rule), 0, 0, 1)
@@ -438,23 +516,21 @@ class AutoSkipRuleRepository(private val context: Context) {
         }
     }
 
-    private fun downloadRules(source: AutoSkipRuleSourceConfig): List<AutoSkipRule> {
+    private fun downloadRules(source: AutoSkipRuleSourceConfig): AutoSkipRuleParser.ParsedRules {
         requireEditing()
         if (source.url == OFFICIAL_URL) {
-            return AutoSkipRuleParser.parseRules(OfficialRules.download(appContext), AutoSkipRuleSource.SUBSCRIPTION, source.id)
-                .map { it.copy(source = AutoSkipRuleSource.SUBSCRIPTION, sourceId = source.id) }
+            return AutoSkipRuleParser.parseSubscriptionRules(OfficialRules.download(appContext), source.id)
         }
         val connection = (URL(source.url).openConnection() as HttpURLConnection).apply {
             connectTimeout = NETWORK_TIMEOUT_MS
             readTimeout = NETWORK_TIMEOUT_MS
             requestMethod = "GET"
-            setRequestProperty("Accept", "application/json,text/plain,*/*")
+            setRequestProperty("Accept", "application/json,application/json5,text/plain,*/*")
         }
         return try {
             if (connection.responseCode !in 200..299) error("HTTP ${connection.responseCode}")
-            val body = connection.inputStream.use { it.limitedText(8 * 1024 * 1024) }
-            AutoSkipRuleParser.parseRules(body, AutoSkipRuleSource.SUBSCRIPTION, source.id)
-                .map { it.copy(source = AutoSkipRuleSource.SUBSCRIPTION, sourceId = source.id) }
+            val body = connection.inputStream.use { readRuleText(it) }
+            AutoSkipRuleParser.parseSubscriptionRules(body, source.id)
         } finally {
             connection.disconnect()
         }
@@ -467,9 +543,7 @@ class AutoSkipRuleRepository(private val context: Context) {
         val currentIds = currentById.keys
         val added = currentIds.minus(previousIds).size
         val removed = previousIds.minus(currentIds).size
-        val changed = currentIds.intersect(previousIds).count { id ->
-            previousById[id]?.toJson()?.toString() != currentById[id]?.toJson()?.toString()
-        }
+        val changed = currentIds.intersect(previousIds).count { id -> previousById[id] != currentById[id] }
         return RuleDiff(added, changed, removed)
     }
 
